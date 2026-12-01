@@ -8264,32 +8264,37 @@ function animate(ms){
 requestAnimationFrame(animate);
 
 </script><script>
-/* Rain / wet-look extension v4 (added 2026-12-01; v4 same day).
-   v2's single-shot shader injection produced no visible wet effect on the
-   user's phone even though its plain-JS parts (rain streaks, pour badge)
-   worked. Text-level audit of v2 proved the anchor string DOES match the
-   runtime-assembled fragment verbatim, so v3 does not trust any single
-   step: the injection is whitespace-tolerant, verifies itself in code,
-   retries on a timer and on user taps (in case materials are created or
-   rebuilt late), and reports its state on a small diagnostic line inside
-   this settings fieldset (mirrored to window.__rainDiag). Wetness is a
-   pair of canvas textures in UV space (stockings 512x768, skirt 512x384,
-   same px=uv.x*w, py=(1-uv.y)*h mapping the app's own tear masks use, so
-   +y on the canvas points toward the feet). The 泼水 toggle stamps
-   irregular soft-edged wet blobs where the user drags; every frame the
-   canvas content bleeds a few px toward the feet and fades slowly. Global
-   rain raises a base wet level and seeds small running spots. The puddle
-   is anchored to the app's own foot-shadow plane. 擦干 wipes all wet
-   state instantly. v4: the pipeline was proven working on the phone
-   (diag 注入 5/5, 湿润 .96, pour hits registering) yet the clothes read
-   dry, so v4 changes only strength and coverage: the wet shading mixes
-   toward a deep cool wet tone instead of a plain multiply, cuts density
-   deeper and boosts the gloss term; pour stamps and rain seeding are
-   bigger, stronger and longer-lived; the puddle gets a darker centre
-   and a bright specular rim; and 泼水 mode now exits automatically
-   when an original tool button (戳按/拉扯/撕扯/旋转/脚底) or the
-   泼水 badge itself is clicked, so the original tools are never
-   blocked. No original code is modified. */
+/* Rain / wet-look extension v5 (added 2026-12-01; v5 same day).
+   Attribution: the water-effect technique in this version is ported from
+   the MIT-licensed independent recreation MartinDelophy/yusi-wet-denier-lab
+   (MIT License) — its stain-point data model (uniform vec4 stains[24]:
+   local-space centre + radius), its in-shader blob+drip stain shape, and
+   its wet shading approach (darken + show the skin through the wet fabric)
+   are adapted here to this app's materials. The original 雨丝 site
+   (© Newton Quan, all rights reserved) ships only obfuscated code; none of
+   it was used. Everything else (injection self-check + retry, diagnostics,
+   puddle anchoring, rain streaks, pour-mode UI) is carried over from
+   v3/v4 of this extension. No original code is modified.
+   Why the port: v3/v4 proved the plumbing on the user's phone (diag
+   注入 5/5, 湿润 .96, pour hits registering) yet the clothes read dry —
+   a UV canvas of soft radial stamps plus multiply-darkening is nearly
+   invisible on near-black sheer fabric. The recreation instead keeps up
+   to 24 stains per material as 3D points in the mesh's own local space
+   (the space of the vLocal varying, i.e. the position attribute), and
+   evaluates each stain per-pixel in the fragment shader: a disc whose
+   rim is perturbed by high-frequency noise (irregular organic edge),
+   plus a narrow meandering drip streak that runs DOWN (-y) from the
+   stain centre for up to 4 radii. Stains therefore sit exactly where
+   the water landed, wrap the surface with no UV seams, stay crisp at
+   any zoom, and their tails always point at the feet. Wet shading
+   follows the source: darken toward a deep cool tone and cut density
+   hard so the real skin mesh underneath shows through (the source
+   mixes toward its skin colour; here the skin is a separate mesh
+   composited by alpha, so cutting density is the same effect), mute
+   the knit grain, and add gloss. Radii/frequencies from the source are
+   scaled by ~4.8, the ratio of the two models' leg lengths. Stains
+   persist until 擦干 (the source behaves the same); the global rain
+   base level still rises/decays as in v2-v4. */
 (function(){
  'use strict';
  var rainToggle=document.querySelector('#rainToggle');
@@ -8301,7 +8306,7 @@ requestAnimationFrame(animate);
  if(dryBtn)dryBtn.style.cssText='font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid #69796b44;background:#e7e8de;color:inherit;cursor:pointer';
 
  /* ----- diagnostics (the screenshot evidence channel) ----- */
- var DIAG={injected:0,total:0,uWet:0,canvasMean:0,pourHits:0,pourTries:0,puddle:0,ver:'v4'};
+ var DIAG={injected:0,total:0,uWet:0,stains:0,pourHits:0,pourTries:0,puddle:0,ver:'v5'};
  window.__rainDiag=DIAG;
  var diagEl=document.createElement('div');
  diagEl.id='rainDiag';
@@ -8311,121 +8316,114 @@ requestAnimationFrame(animate);
  if(!fsHost)fsHost=rainToggle.parentNode;
  if(fsHost)fsHost.appendChild(diagEl);
  function diagRender(){
-  diagEl.textContent='诊断 注入 '+DIAG.injected+'/'+DIAG.total+' · 湿润 '+DIAG.uWet.toFixed(2)+' · 湿布 '+DIAG.canvasMean.toFixed(2)+' · 泼水命中 '+DIAG.pourHits+' · 水洼 '+DIAG.puddle.toFixed(2);
+  diagEl.textContent='诊断 注入 '+DIAG.injected+'/'+DIAG.total+' · 湿润 '+DIAG.uWet.toFixed(2)+' · 湿斑 '+DIAG.stains+' · 泼水命中 '+DIAG.pourHits+' · 水洼 '+DIAG.puddle.toFixed(2);
  }
  diagRender();
 
- /* ----- wetness canvases (black = dry, white = soaked) ----- */
- function makeWet(w,h){
-  var c=document.createElement('canvas');c.width=w;c.height=h;
-  var x=c.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,w,h);
-  var tex=new THREE.CanvasTexture(c);tex.wrapS=THREE.RepeatWrapping;tex.anisotropy=4;
-  return {c:c,x:x,tex:tex,w:w,h:h};
+ /* ----- stain store (ported model): per material, up to 24 stains,
+    each a THREE.Vector4(localX, localY, localZ, radius); w<=0 = empty.
+    A new stain landing within .10 of a live one grows it instead of
+    taking a new slot (source behaviour, scaled); otherwise a ring
+    buffer overwrites the oldest slot. ----- */
+ var MAXS=24,MERGE_D=.10,MAX_R=.43;
+ var stainRecs=new Map();
+ function recFor(mat){
+  var rec=stainRecs.get(mat);
+  if(rec)return rec;
+  var arr=[];
+  for(var i=0;i<MAXS;i++)arr.push(new THREE.Vector4(0,0,0,0));
+  rec={arr:arr,next:0};
+  stainRecs.set(mat,rec);
+  return rec;
  }
- var wetS=makeWet(512,768),wetK=makeWet(512,384);
- var scratch=document.createElement('canvas'),scratchX=scratch.getContext('2d');
- var wetDirtyS=false,wetDirtyK=false;
- function markDirty(W){if(W===wetS)wetDirtyS=true;else wetDirtyK=true;}
- function stamp(W,px,py,r,strength){
-  var x=W.x,i,off,cx,cy,rr,g,a;
-  x.globalCompositeOperation='lighter';
-  var n=8+(Math.random()*5|0);
-  for(i=0;i<n;i++){
-   cx=px+(Math.random()*2-1)*r*.55;cy=py+(Math.random()*2-1)*r*.42;
-   rr=r*(.35+Math.random()*.5);a=strength*(.36+Math.random()*.36);
-   for(off=-1;off<=1;off++){
-    g=x.createRadialGradient(cx+off*W.w,cy,0,cx+off*W.w,cy,rr);
-    g.addColorStop(0,'rgba(255,255,255,'+a+')');g.addColorStop(1,'rgba(255,255,255,0)');
-    x.fillStyle=g;x.beginPath();x.arc(cx+off*W.w,cy,rr,0,6.2832);x.fill();
-   }
+ function markWetLocal(mesh,local,radius){
+  var rec=stainRecs.get(mesh.material);
+  if(!rec)return false;
+  var arr=rec.arr,i,s,close=null;
+  for(i=0;i<MAXS;i++){
+   s=arr[i];
+   if(s.w>0&&Math.hypot(s.x-local.x,s.y-local.y,s.z-local.z)<MERGE_D){close=s;break;}
   }
-  for(i=0;i<5;i++){
-   cx=px+(Math.random()*2-1)*r*1.5;cy=py+(Math.random()*2-1)*r*1.1;rr=2+Math.random()*5;
-   for(off=-1;off<=1;off++){
-    g=x.createRadialGradient(cx+off*W.w,cy,0,cx+off*W.w,cy,rr);
-    g.addColorStop(0,'rgba(255,255,255,'+(strength*.72)+')');g.addColorStop(1,'rgba(255,255,255,0)');
-    x.fillStyle=g;x.beginPath();x.arc(cx+off*W.w,cy,rr,0,6.2832);x.fill();
-   }
-  }
-  x.globalCompositeOperation='source-over';
-  markDirty(W);
+  if(close)close.w=Math.min(MAX_R,Math.max(close.w,radius)*1.13);
+  else{arr[rec.next].set(local.x,local.y,local.z,radius);rec.next=(rec.next+1)%MAXS;}
+  return true;
  }
- function bleed(W,keep){
-  var w=W.w,h=W.h,x=W.x;
-  scratch.width=w;scratch.height=h;
-  scratchX.globalCompositeOperation='source-over';scratchX.globalAlpha=1;
-  scratchX.clearRect(0,0,w,h);scratchX.drawImage(W.c,0,0);
-  x.globalCompositeOperation='source-over';x.globalAlpha=1;
-  x.fillStyle='rgba(0,0,0,'+(1-keep)+')';x.fillRect(0,0,w,h);
-  x.globalAlpha=.45;x.drawImage(scratch,0,2.2);
-  x.globalAlpha=1;
-  markDirty(W);
+ function markWet(mesh,worldPoint,radius){
+  return markWetLocal(mesh,mesh.worldToLocal(worldPoint.clone()),radius);
  }
- var avgC=document.createElement('canvas');avgC.width=16;avgC.height=24;
- var avgX=avgC.getContext('2d',{willReadFrequently:true});
- var avgWet=0,avgTimer=0;
- function sampleAvg(){
-  avgX.globalCompositeOperation='source-over';avgX.globalAlpha=1;
-  avgX.drawImage(wetS.c,0,0,16,24);
-  try{
-   var d=avgX.getImageData(0,0,16,24).data,s=0,i;
-   for(i=0;i<d.length;i+=4)s+=d[i];
-   avgWet=s/(d.length/4)/255;
-  }catch(e){}
+ function countStains(){
+  var n=0;
+  stainRecs.forEach(function(rec){for(var i=0;i<MAXS;i++)if(rec.arr[i].w>0)n++;});
+  return n;
+ }
+ function clearStains(){
+  stainRecs.forEach(function(rec){for(var i=0;i<MAXS;i++)rec.arr[i].w=0;});
  }
 
  /* ----- robust, self-verifying shader injection -----
-    Anchors are whitespace-tolerant; the wet code is inserted before the
-    LAST gl_FragColor of the stocking fragment and right after the skirt's
-    unique bell() line. Every patch is verified (fragment must contain
-    'uWetMap' afterwards) and counted. tryInject re-runs on a timer and on
-    taps, so materials created or rebuilt after this block still get wet. */
+    Same plumbing as v3/v4 (whitespace-tolerant anchors, verified by
+    checking the fragment for 'uStains' afterwards, retried on a timer
+    and on taps). The wet code itself is the ported stain evaluation:
+    it is inserted before the LAST gl_FragColor of the stocking
+    fragment and right after the skirt's unique bell() line, where C
+    (and density, stockings only) are the exact values fed to the
+    output — verified by text assembly in the v3/v4 rounds. */
  var uWet={value:0},uWetFlow={value:0};
- var DECL='uniform float uWet;\nuniform float uWetFlow;\nuniform sampler2D uWetMap;\n';
- var STOCK_WET=[
-  'float texWet=texture2D(uWetMap,vUv).r;',
-  'float wetLoc=clamp(texWet*1.3+uWet*.85,0.,1.);',
-  'float wetSk=.82+.18*sin(vUv.x*452.+1.7*sin(vUv.y*36.));',
-  'float wetRun=pow(.5+.5*sin(vUv.y*260.-uWetFlow*7.+vUv.x*452.),6.);',
-  'float wetFk=wetLoc*wetSk;',
-  'C=mix(C,C*vec3(.30,.34,.42),wetFk*.80);',
-  'density*=1.-.45*wetLoc;',
-  'C+=wetFk*(.10+.22*wetRun)*glints*(.4+soft)*(1.+1.5*wetLoc);'
+ var DECL='uniform float uWet;\nuniform float uWetFlow;\nuniform vec4 uStains[24];\n';
+ var STAIN_LOOP=[
+  'float stainWet=0.;',
+  'for(int i=0;i<24;i++){',
+  ' vec4 mark=uStains[i];',
+  ' if(mark.w<=0.)continue;',
+  ' vec3 delta=vLocal-mark.xyz;',
+  ' float radius=mark.w;',
+  ' float ripple=.86+.14*sin(dot(vLocal,vec3(22.3,30.4,17.1)));',
+  ' float blob=1.-smoothstep(radius*.67,radius*ripple,length(delta));',
+  ' float meander=sin(delta.y*11.7+mark.x*45.)*.029;',
+  ' float drip=1.-smoothstep(radius*.06+.010,radius*.12+.019,length(vec2(delta.x+meander,delta.z*.66)));',
+  ' drip*=smoothstep(-radius*4.,-radius*.55,delta.y)*(1.-step(0.,delta.y));',
+  ' stainWet=max(stainWet,max(blob,drip*.65));',
+  '}'
+ ].join('\n');
+ var STOCK_WET=STAIN_LOOP+'\n'+[
+  'float wetness=max(stainWet,uWet*.85);',
+  'float wetRun=pow(.5+.5*sin(vLocal.y*54.-uWetFlow*7.+vLocal.x*94.),6.);',
+  'C=mix(C,C*vec3(.34,.38,.46),wetness*.62);',
+  'density*=1.-.55*wetness;',
+  'C-=knit*.030*wetness;',
+  'C+=wetness*(.10+.22*wetRun)*(soft+silk)*glints*(1.+wetness);'
  ].join('\n');
  var SK_ANCHOR='C*=1.-.075*bell(d,.018,.0055);';
- var SK_WET=[
-  'float texWetS=texture2D(uWetMap,vUv).r;',
-  'float wetLocS=clamp(texWetS*1.3+uWet*.75,0.,1.);',
-  'float wetSkS=.84+.16*sin(vUv.x*226.+1.3*sin(vUv.y*24.));',
-  'float wetRunS=pow(.5+.5*sin(vUv.y*300.-uWetFlow*7.+vUv.x*226.),6.);',
-  'float wetFkS=wetLocS*wetSkS;',
-  'C=mix(C,C*vec3(.30,.34,.42),wetFkS*.80);',
-  'C+=wetFkS*(.06+.14*wetRunS)*(1.+1.5*wetLocS);'
+ var SK_WET=STAIN_LOOP.replace(/stainWet/g,'stainWetS').replace(/mark/g,'markS').replace(/delta/g,'deltaS').replace(/radius/g,'radiusS').replace(/ripple/g,'rippleS').replace(/blob/g,'blobS').replace(/meander/g,'meanderS').replace(/drip/g,'dripS')+'\n'+[
+  'float wetnessS=max(stainWetS,uWet*.75);',
+  'float wetRunS=pow(.5+.5*sin(vLocal.y*54.-uWetFlow*7.+vLocal.x*94.),6.);',
+  'C=mix(C,C*vec3(.32,.36,.44),wetnessS*.70);',
+  'C+=wetnessS*(.05+.13*wetRunS);'
  ].join('\n');
  var skirtMesh=(typeof skirt!=='undefined'&&skirt&&skirt.isMesh)?skirt:null;
  var pourTargets=[];
  function patchStocking(mat){
   var s=mat.fragmentShader;
-  if(typeof s!=='string'||s.indexOf('uWetMap')>=0)return;
+  if(typeof s!=='string'||s.indexOf('uStains')>=0)return;
   if(!/density\s*\*\s*intact/.test(s))return;
   var mi=s.indexOf('void main(){');if(mi<0)return;
   s=s.slice(0,mi)+DECL+s.slice(mi);
   var gi=s.lastIndexOf('gl_FragColor');if(gi<0)return;
   s=s.slice(0,gi)+STOCK_WET+'\n'+s.slice(gi);
   mat.fragmentShader=s;
-  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uWetMap={value:wetS.tex};
+  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uStains={value:recFor(mat).arr};
   mat.needsUpdate=true;
  }
  function patchSkirt(mat){
   var s=mat.fragmentShader;
-  if(typeof s!=='string'||s.indexOf('uWetMap')>=0)return;
+  if(typeof s!=='string'||s.indexOf('uStains')>=0)return;
   var ai=s.indexOf(SK_ANCHOR);if(ai<0)return;
   var mi=s.indexOf('void main(){');if(mi<0)return;
   s=s.slice(0,mi)+DECL+s.slice(mi);
   ai=s.indexOf(SK_ANCHOR)+SK_ANCHOR.length;
   s=s.slice(0,ai)+'\n'+SK_WET+s.slice(ai);
   mat.fragmentShader=s;
-  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uWetMap={value:wetK.tex};
+  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uStains={value:recFor(mat).arr};
   mat.needsUpdate=true;
  }
  function tryInject(){
@@ -8438,10 +8436,10 @@ requestAnimationFrame(animate);
    if(!isS&&!isK)return;
    if(!seen.has(mat)){
     seen.add(mat);total++;
-    if(mat.fragmentShader.indexOf('uWetMap')<0){if(isS)patchStocking(mat);else patchSkirt(mat);}
-    if(mat.fragmentShader.indexOf('uWetMap')>=0)injected++;
+    if(mat.fragmentShader.indexOf('uStains')<0){if(isS)patchStocking(mat);else patchSkirt(mat);}
+    if(mat.fragmentShader.indexOf('uStains')>=0)injected++;
    }
-   if(o.isMesh&&(isS||isK)&&mat.fragmentShader.indexOf('uWetMap')>=0)pourTargets.push(o);
+   if(o.isMesh&&(isS||isK)&&mat.fragmentShader.indexOf('uStains')>=0)pourTargets.push(o);
   });
   DIAG.total=total;DIAG.injected=injected;
   diagRender();
@@ -8538,7 +8536,7 @@ requestAnimationFrame(animate);
  }
  bindToolButtons();
  var ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
- function pourAt(e){
+ function pourAt(e,big){
   DIAG.pourTries++;
   var r=canvasEl.getBoundingClientRect();
   ndc.set(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
@@ -8546,11 +8544,8 @@ requestAnimationFrame(animate);
   for(var i=0;i<pourTargets.length;i++){var g=pourTargets[i].geometry;if(g&&g.computeBoundingSphere)g.computeBoundingSphere();}
   var hits=ray.intersectObjects(pourTargets,false);
   for(var j=0;j<hits.length;j++){
-   if(!hits[j].uv)continue;
-   var isK=skirtMesh&&hits[j].object===skirtMesh,W=isK?wetK:wetS;
-   stamp(W,hits[j].uv.x*W.w,(1-hits[j].uv.y)*W.h,isK?76:67,.95);
-   DIAG.pourHits++;
-   return;
+   if(!hits[j].point)continue;
+   if(markWet(hits[j].object,hits[j].point,big?0.22:0.145)){DIAG.pourHits++;return;}
   }
  }
  stage.addEventListener('pointerdown',function(e){
@@ -8558,7 +8553,7 @@ requestAnimationFrame(animate);
   e.stopPropagation();e.preventDefault();
   pouring=true;lastStampT=0;lastSX=e.clientX;lastSY=e.clientY;
   try{canvasEl.setPointerCapture(e.pointerId);}catch(err){}
-  pourAt(e);
+  pourAt(e,true);
  },true);
  stage.addEventListener('pointermove',function(e){
   if(!pouring)return;
@@ -8566,25 +8561,35 @@ requestAnimationFrame(animate);
   var now=performance.now(),dx=e.clientX-lastSX,dy=e.clientY-lastSY;
   if(now-lastStampT<24&&dx*dx+dy*dy<100)return;
   lastStampT=now;lastSX=e.clientX;lastSY=e.clientY;
-  pourAt(e);
+  pourAt(e,false);
  },true);
  function endPour(e){if(!pouring)return;pouring=false;e.stopPropagation();}
  stage.addEventListener('pointerup',endPour,true);
  stage.addEventListener('pointercancel',endPour,true);
 
+ /* ----- rain seeding: drop stains straight onto random cloth
+    vertices (the source picks random surface points the same way);
+    a vertex position IS a local-space point, ready for markWetLocal. */
+ var tmpV=new THREE.Vector3();
+ function seedRain(){
+  if(!pourTargets.length)return;
+  var mesh=pourTargets[(Math.random()*pourTargets.length)|0];
+  var posA=mesh.geometry&&mesh.geometry.attributes&&mesh.geometry.attributes.position;
+  if(!posA||!posA.count)return;
+  tmpV.fromBufferAttribute(posA,(Math.random()*posA.count)|0);
+  markWetLocal(mesh,tmpV,.12+Math.random()*.12);
+ }
+
  /* ----- 擦干 ----- */
  var raining=false,wetLevel=0;
  if(dryBtn)dryBtn.addEventListener('click',function(){
-  [wetS,wetK].forEach(function(W){
-   W.x.globalCompositeOperation='source-over';W.x.globalAlpha=1;
-   W.x.fillStyle='#000';W.x.fillRect(0,0,W.w,W.h);W.tex.needsUpdate=true;
-  });
-  wetLevel=0;uWet.value=0;avgWet=0;
+  clearStains();
+  wetLevel=0;uWet.value=0;DIAG.stains=0;
  });
  rainToggle.addEventListener('change',function(){raining=rainToggle.checked;});
 
  /* ----- main loop ----- */
- var last=performance.now(),bleedAcc=0,spotAcc=0,spotWait=.4,diagAcc=0;
+ var last=performance.now(),spotAcc=0,spotWait=.4,diagAcc=0;
  function tick(now){
   requestAnimationFrame(tick);
   if(document.hidden){last=now;return;}
@@ -8598,26 +8603,14 @@ requestAnimationFrame(animate);
    spotAcc+=dt;
    if(spotAcc>spotWait){
     spotAcc=0;spotWait=.14+Math.random()*.22;
-    var roll=Math.random();
-    if(roll<.22)stamp(wetK,Math.random()*512,Math.random()*180,20+Math.random()*30,.8);
-    else if(roll<.42)stamp(wetS,Math.random()*512,590+Math.random()*160,16+Math.random()*24,.85);
-    else stamp(wetS,Math.random()*512,Math.random()*400,18+Math.random()*30,.8);
+    seedRain();if(Math.random()<.5)seedRain();
    }
   }
-  avgTimer+=dt;if(avgTimer>.5){avgTimer=0;sampleAvg();}
-  if(raining||avgWet>.012||wetLevel>.02||pouring){
-   bleedAcc+=dt;
-   var keep=raining?.99985:.9996;
-   while(bleedAcc>1/30){bleedAcc-=1/30;bleed(wetS,keep);bleed(wetK,keep);}
-   if(bleedAcc>1/15)bleedAcc=0;
-  }
-  if(wetDirtyS){wetS.tex.needsUpdate=true;wetDirtyS=false;}
-  if(wetDirtyK){wetK.tex.needsUpdate=true;wetDirtyK=false;}
-  var pTarget=raining?.62:Math.min(.45,avgWet*.9);
+  var pTarget=raining?.62:(DIAG.stains>0?.28:0);
   puddle.material.opacity+=(pTarget-puddle.material.opacity)*Math.min(1,dt*1.5);
   puddle.visible=puddle.material.opacity>.012;
-  DIAG.uWet=wetLevel;DIAG.canvasMean=avgWet;DIAG.puddle=puddle.material.opacity;
-  diagAcc+=dt;if(diagAcc>.5){diagAcc=0;diagRender();}
+  DIAG.uWet=wetLevel;DIAG.puddle=puddle.material.opacity;
+  diagAcc+=dt;if(diagAcc>.5){diagAcc=0;DIAG.stains=countStains();diagRender();}
   var targetOp=raining?.34:0;
   rainMat.opacity+=(targetOp-rainMat.opacity)*Math.min(1,dt*5);
   rain.visible=rainMat.opacity>.01;
@@ -8633,5 +8626,6 @@ requestAnimationFrame(animate);
  }
  requestAnimationFrame(tick);
 })();
+
 </script>
 </body></html>
