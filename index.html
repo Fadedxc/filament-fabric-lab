@@ -8264,7 +8264,7 @@ function animate(ms){
 requestAnimationFrame(animate);
 
 </script><script>
-/* Rain / wet-look extension v3 (added 2026-12-01; v3 same day).
+/* Rain / wet-look extension v4 (added 2026-12-01; v4 same day).
    v2's single-shot shader injection produced no visible wet effect on the
    user's phone even though its plain-JS parts (rain streaks, pour badge)
    worked. Text-level audit of v2 proved the anchor string DOES match the
@@ -8280,7 +8280,16 @@ requestAnimationFrame(animate);
    canvas content bleeds a few px toward the feet and fades slowly. Global
    rain raises a base wet level and seeds small running spots. The puddle
    is anchored to the app's own foot-shadow plane. 擦干 wipes all wet
-   state instantly. No original code is modified. */
+   state instantly. v4: the pipeline was proven working on the phone
+   (diag 注入 5/5, 湿润 .96, pour hits registering) yet the clothes read
+   dry, so v4 changes only strength and coverage: the wet shading mixes
+   toward a deep cool wet tone instead of a plain multiply, cuts density
+   deeper and boosts the gloss term; pour stamps and rain seeding are
+   bigger, stronger and longer-lived; the puddle gets a darker centre
+   and a bright specular rim; and 泼水 mode now exits automatically
+   when an original tool button (戳按/拉扯/撕扯/旋转/脚底) or the
+   泼水 badge itself is clicked, so the original tools are never
+   blocked. No original code is modified. */
 (function(){
  'use strict';
  var rainToggle=document.querySelector('#rainToggle');
@@ -8292,7 +8301,7 @@ requestAnimationFrame(animate);
  if(dryBtn)dryBtn.style.cssText='font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid #69796b44;background:#e7e8de;color:inherit;cursor:pointer';
 
  /* ----- diagnostics (the screenshot evidence channel) ----- */
- var DIAG={injected:0,total:0,uWet:0,canvasMean:0,pourHits:0,pourTries:0,puddle:0,ver:'v3'};
+ var DIAG={injected:0,total:0,uWet:0,canvasMean:0,pourHits:0,pourTries:0,puddle:0,ver:'v4'};
  window.__rainDiag=DIAG;
  var diagEl=document.createElement('div');
  diagEl.id='rainDiag';
@@ -8320,10 +8329,10 @@ requestAnimationFrame(animate);
  function stamp(W,px,py,r,strength){
   var x=W.x,i,off,cx,cy,rr,g,a;
   x.globalCompositeOperation='lighter';
-  var n=6+(Math.random()*4|0);
+  var n=8+(Math.random()*5|0);
   for(i=0;i<n;i++){
    cx=px+(Math.random()*2-1)*r*.55;cy=py+(Math.random()*2-1)*r*.42;
-   rr=r*(.35+Math.random()*.5);a=strength*(.22+Math.random()*.30);
+   rr=r*(.35+Math.random()*.5);a=strength*(.36+Math.random()*.36);
    for(off=-1;off<=1;off++){
     g=x.createRadialGradient(cx+off*W.w,cy,0,cx+off*W.w,cy,rr);
     g.addColorStop(0,'rgba(255,255,255,'+a+')');g.addColorStop(1,'rgba(255,255,255,0)');
@@ -8334,7 +8343,7 @@ requestAnimationFrame(animate);
    cx=px+(Math.random()*2-1)*r*1.5;cy=py+(Math.random()*2-1)*r*1.1;rr=2+Math.random()*5;
    for(off=-1;off<=1;off++){
     g=x.createRadialGradient(cx+off*W.w,cy,0,cx+off*W.w,cy,rr);
-    g.addColorStop(0,'rgba(255,255,255,'+(strength*.5)+')');g.addColorStop(1,'rgba(255,255,255,0)');
+    g.addColorStop(0,'rgba(255,255,255,'+(strength*.72)+')');g.addColorStop(1,'rgba(255,255,255,0)');
     x.fillStyle=g;x.beginPath();x.arc(cx+off*W.w,cy,rr,0,6.2832);x.fill();
    }
   }
@@ -8375,22 +8384,23 @@ requestAnimationFrame(animate);
  var DECL='uniform float uWet;\nuniform float uWetFlow;\nuniform sampler2D uWetMap;\n';
  var STOCK_WET=[
   'float texWet=texture2D(uWetMap,vUv).r;',
-  'float wetLoc=clamp(texWet+uWet*.70,0.,1.);',
-  'float wetSk=.78+.22*sin(vUv.x*452.+1.7*sin(vUv.y*36.));',
+  'float wetLoc=clamp(texWet*1.3+uWet*.85,0.,1.);',
+  'float wetSk=.82+.18*sin(vUv.x*452.+1.7*sin(vUv.y*36.));',
   'float wetRun=pow(.5+.5*sin(vUv.y*260.-uWetFlow*7.+vUv.x*452.),6.);',
   'float wetFk=wetLoc*wetSk;',
-  'C*=1.-.40*wetFk;',
-  'C+=wetFk*(.05+.10*wetRun)*glints*(.4+soft);',
-  'density*=1.-.34*wetFk;'
+  'C=mix(C,C*vec3(.30,.34,.42),wetFk*.80);',
+  'density*=1.-.45*wetLoc;',
+  'C+=wetFk*(.10+.22*wetRun)*glints*(.4+soft)*(1.+1.5*wetLoc);'
  ].join('\n');
  var SK_ANCHOR='C*=1.-.075*bell(d,.018,.0055);';
  var SK_WET=[
   'float texWetS=texture2D(uWetMap,vUv).r;',
-  'float wetLocS=clamp(texWetS+uWet*.55,0.,1.);',
-  'float wetSkS=.80+.20*sin(vUv.x*226.+1.3*sin(vUv.y*24.));',
+  'float wetLocS=clamp(texWetS*1.3+uWet*.75,0.,1.);',
+  'float wetSkS=.84+.16*sin(vUv.x*226.+1.3*sin(vUv.y*24.));',
+  'float wetRunS=pow(.5+.5*sin(vUv.y*300.-uWetFlow*7.+vUv.x*226.),6.);',
   'float wetFkS=wetLocS*wetSkS;',
-  'C*=1.-.38*wetFkS;',
-  'C+=wetFkS*.045*(.5+.5*sin(vUv.y*300.-uWetFlow*7.+vUv.x*226.));'
+  'C=mix(C,C*vec3(.30,.34,.42),wetFkS*.80);',
+  'C+=wetFkS*(.06+.14*wetRunS)*(1.+1.5*wetLocS);'
  ].join('\n');
  var skirtMesh=(typeof skirt!=='undefined'&&skirt&&skirt.isMesh)?skirt:null;
  var pourTargets=[];
@@ -8446,17 +8456,17 @@ requestAnimationFrame(animate);
  var lastTapInject=0;
  document.addEventListener('pointerdown',function(){
   var now=performance.now();
-  if(now-lastTapInject>1200){lastTapInject=now;tryInject();}
+  if(now-lastTapInject>1200){lastTapInject=now;tryInject();if(typeof bindToolButtons==='function')bindToolButtons();}
  },true);
 
  /* ----- puddle, anchored to the app's own foot-shadow plane ----- */
  var pCan=document.createElement('canvas');pCan.width=pCan.height=256;
  var pX=pCan.getContext('2d');
  var pg=pX.createRadialGradient(128,128,8,128,128,126);
- pg.addColorStop(0,'rgba(46,58,66,.92)');pg.addColorStop(.6,'rgba(40,50,58,.72)');pg.addColorStop(1,'rgba(36,46,54,0)');
+ pg.addColorStop(0,'rgba(13,21,29,.96)');pg.addColorStop(.55,'rgba(17,27,37,.88)');pg.addColorStop(.78,'rgba(23,35,47,.78)');pg.addColorStop(.86,'rgba(168,198,224,.55)');pg.addColorStop(.93,'rgba(120,150,180,.26)');pg.addColorStop(1,'rgba(30,42,54,0)');
  pX.fillStyle=pg;pX.fillRect(0,0,256,256);
  var pg2=pX.createRadialGradient(94,102,2,94,102,58);
- pg2.addColorStop(0,'rgba(190,208,224,.30)');pg2.addColorStop(1,'rgba(190,208,224,0)');
+ pg2.addColorStop(0,'rgba(206,227,247,.55)');pg2.addColorStop(1,'rgba(206,227,247,0)');
  pX.fillStyle=pg2;pX.fillRect(0,0,256,256);
  var puddle=new THREE.Mesh(new THREE.CircleGeometry(1,42),
   new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(pCan),transparent:true,opacity:0,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));
@@ -8470,14 +8480,14 @@ requestAnimationFrame(animate);
    puddle.position.set(shadowPlane.position.x,shadowPlane.position.y+.004,shadowPlane.position.z);
    var pr=shadowPlane.geometry.parameters||{};
    var pw=pr.width||2.2,ph=pr.height||1.6;
-   puddle.scale.set(pw*.55,ph*.55,1);
+   puddle.scale.set(pw*.68,ph*.68,1);
    return;
   }
   try{
    var bb=new THREE.Box3().setFromObject(body);
    puddle.position.set((bb.min.x+bb.max.x)/2,bb.min.y+.004,(bb.min.z+bb.max.z)/2);
    var ext=Math.max(bb.max.x-bb.min.x,bb.max.z-bb.min.z);
-   puddle.scale.set(ext*.68,ext*.5,1);
+   puddle.scale.set(ext*.8,ext*.62,1);
   }catch(e){puddle.position.set(0,.004,.1);puddle.scale.set(1.15,.85,1);}
  })();
  scene.add(puddle);
@@ -8493,16 +8503,40 @@ requestAnimationFrame(animate);
 
  /* ----- 泼水 mode: capture-phase interception on #stage ----- */
  var badge=document.createElement('div');
- badge.textContent='泼水模式：在丝袜 / 裙子上拖动泼水';
- badge.style.cssText='position:absolute;left:50%;top:70px;transform:translateX(-50%);padding:6px 12px;border-radius:999px;background:rgba(36,58,64,.92);color:#edf0e7;font-size:12.5px;pointer-events:none;z-index:40;display:none;white-space:nowrap';
+ badge.textContent='泼水模式：在丝袜 / 裙子上拖动泼水（点此退出）';
+ badge.style.cssText='position:absolute;left:50%;top:70px;transform:translateX(-50%);padding:6px 12px;border-radius:999px;background:rgba(36,58,64,.92);color:#edf0e7;font-size:12.5px;pointer-events:auto;cursor:pointer;z-index:40;display:none;white-space:nowrap';
  if(getComputedStyle(stage).position==='static')stage.style.position='relative';
  stage.appendChild(badge);
  var pourOn=false,pouring=false,lastStampT=0,lastSX=0,lastSY=0;
- if(pourToggle)pourToggle.addEventListener('change',function(){
-  pourOn=pourToggle.checked;
-  badge.style.display=pourOn?'block':'none';
-  canvasEl.style.cursor=pourOn?'crosshair':'';
- });
+ function setPour(on){
+  pourOn=on;pouring=false;
+  if(pourToggle)pourToggle.checked=on;
+  badge.style.display=on?'block':'none';
+  canvasEl.style.cursor=on?'crosshair':'';
+ }
+ if(pourToggle)pourToggle.addEventListener('change',function(){setPour(pourToggle.checked);});
+ badge.addEventListener('click',function(){setPour(false);});
+ /* The pour interceptor swallows canvas gestures, so while 泼水 is on
+    the original tools (戳按/拉扯/撕扯) cannot be used. Clicking any
+    original tool button therefore exits 泼水 mode first, making the
+    tools work again immediately. */
+ var TOOL_LABELS=['戳按','拉扯','撕扯','旋转','脚底'];
+ function bindToolButtons(){
+  var btns=document.querySelectorAll('button');
+  for(var i=0;i<btns.length;i++){
+   var b=btns[i];
+   if(b.dataset&&b.dataset.rainBound)continue;
+   var t=(b.textContent||'').replace(/\s+/g,'');
+   for(var j=0;j<TOOL_LABELS.length;j++){
+    if(t===TOOL_LABELS[j]||t.indexOf(TOOL_LABELS[j])===0){
+     if(b.dataset)b.dataset.rainBound='1';
+     b.addEventListener('click',function(){if(pourOn)setPour(false);});
+     break;
+    }
+   }
+  }
+ }
+ bindToolButtons();
  var ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
  function pourAt(e){
   DIAG.pourTries++;
@@ -8514,7 +8548,7 @@ requestAnimationFrame(animate);
   for(var j=0;j<hits.length;j++){
    if(!hits[j].uv)continue;
    var isK=skirtMesh&&hits[j].object===skirtMesh,W=isK?wetK:wetS;
-   stamp(W,hits[j].uv.x*W.w,(1-hits[j].uv.y)*W.h,isK?48:42,.85);
+   stamp(W,hits[j].uv.x*W.w,(1-hits[j].uv.y)*W.h,isK?76:67,.95);
    DIAG.pourHits++;
    return;
   }
@@ -8563,17 +8597,17 @@ requestAnimationFrame(animate);
   if(raining){
    spotAcc+=dt;
    if(spotAcc>spotWait){
-    spotAcc=0;spotWait=.3+Math.random()*.45;
+    spotAcc=0;spotWait=.14+Math.random()*.22;
     var roll=Math.random();
-    if(roll<.22)stamp(wetK,Math.random()*512,Math.random()*180,14+Math.random()*22,.5);
-    else if(roll<.42)stamp(wetS,Math.random()*512,590+Math.random()*160,10+Math.random()*16,.55);
-    else stamp(wetS,Math.random()*512,Math.random()*400,12+Math.random()*22,.5);
+    if(roll<.22)stamp(wetK,Math.random()*512,Math.random()*180,20+Math.random()*30,.8);
+    else if(roll<.42)stamp(wetS,Math.random()*512,590+Math.random()*160,16+Math.random()*24,.85);
+    else stamp(wetS,Math.random()*512,Math.random()*400,18+Math.random()*30,.8);
    }
   }
   avgTimer+=dt;if(avgTimer>.5){avgTimer=0;sampleAvg();}
   if(raining||avgWet>.012||wetLevel>.02||pouring){
    bleedAcc+=dt;
-   var keep=raining?.9997:.9992;
+   var keep=raining?.99985:.9996;
    while(bleedAcc>1/30){bleedAcc-=1/30;bleed(wetS,keep);bleed(wetK,keep);}
    if(bleedAcc>1/15)bleedAcc=0;
   }
