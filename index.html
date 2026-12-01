@@ -8688,5 +8688,202 @@ requestAnimationFrame(animate);
  requestAnimationFrame(tick);
 })();
 
+</script><script>
+/* Upper-body extension (added 2026-12-01): a procedural torso + neck +
+   featureless mannequin head and a toggleable hair cap, continuing the
+   figure above the abdomen mesh (which tops out at torsoMeshTop=4.395).
+   No original code is modified; everything lives in this appended block.
+
+   Seam strategy: the loft starts at y=4.28, INSIDE the existing abdomen
+   (4.004..4.395). In the overlap band its cross-sections are sampled from
+   the author's own torsoSection(y) and the abdomen's anterior relief
+   (abdominalPlane) is replicated term-for-term, expanded a uniform
+   +3.5mm (tapering to 0 at 4.395) so the new surface lies a hair outside
+   the abdomen — no gap, no z-fighting — and the ring at 4.395 matches
+   the abdomen's top ring exactly (torsoSections' last row). Above 4.395
+   the profile continues through the author's own curveSlopes/sampleCurve
+   Hermite machinery, so tangents stay in the author's style.
+
+   Skin: the mesh is built with the author's surfaceMaterial() factory
+   and the identical chunk stack + uniforms as the abdomen mesh
+   (common+skinLayers+torsoLight, skinUniforms(5,.51,.31), edgeTexture),
+   so tone, texture density (skinAtUV keys off vLocal.y — hence the
+   geometry is built in absolute body coordinates, never translated)
+   and studio lighting match the legs/abdomen exactly. The head is
+   deliberately FEATURELESS (mannequin/dress-form): no eyes/nose/lips.
+
+   Hair: the scene has no THREE lights (all lighting is shader-side), so
+   the cap uses the same common+torsoLight chunks with a small fragment
+   (key wrap + sheen band + edge rim) in near-black. Its lower edge is
+   azimuth-shaped: brow line at the front, over the ears at the sides,
+   longer at the back — a bob/swim-cap silhouette.
+
+   Breathing was considered and skipped on purpose: scaling about a
+   waist pivot would either move the seam (mesh scale is about the
+   floor origin) or corrupt vLocal (geometry translate), and the body
+   group already carries the app's own subtle idle sway.
+
+   Toggles: 「上半身」 and 「头发」 checkboxes appended to the same
+   观察设置 fieldset as the rain controls, default ON. Camera presets
+   are untouched: the app's default framing stays leg-centred, so the
+   head (crown 7.485) is above the initial frame — zoom a touch and pan
+   up (focus cap 4.595, near-1x span reaches ~8.0) to see the full
+   figure. */
+(function(){
+ 'use strict';
+ var rainToggle=document.querySelector('#rainToggle');
+ if(typeof THREE==='undefined'||typeof scene==='undefined'||typeof body==='undefined')return;
+ if(typeof surfaceMaterial!=='function'||typeof grid!=='function'||typeof torsoSection!=='function')return;
+ if(typeof sampleCurve!=='function'||typeof curveSlopes!=='function'||typeof skinUniforms!=='function')return;
+ if(typeof common!=='string'||typeof skinLayers!=='string'||typeof torsoLight!=='string')return;
+
+ var NAVEL=4.187, MESH_TOP=4.395, START_Y=4.28;
+
+ /* ----- profile: [y, halfWidth, frontZ, backZ]; first row is the
+    author's torsoSections last row verbatim ----- */
+ var ROWS=[
+  [4.395,.515,.385,-.290],
+  [4.52,.492,.368,-.278],
+  [4.68,.498,.372,-.282],
+  [4.92,.538,.430,-.288],
+  [5.08,.540,.415,-.286],
+  [5.30,.522,.378,-.280],
+  [5.52,.535,.352,-.274],
+  [5.70,.568,.338,-.268],
+  [5.84,.560,.330,-.262],
+  [5.94,.505,.318,-.248],
+  [6.04,.395,.298,-.228],
+  [6.12,.265,.272,-.205],
+  [6.20,.168,.205,-.145],
+  [6.32,.152,.188,-.128],
+  [6.44,.147,.182,-.122],
+  [6.52,.196,.238,-.182],
+  [6.66,.228,.262,-.206],
+  [6.82,.238,.270,-.214],
+  [6.98,.230,.262,-.216],
+  [7.14,.205,.238,-.198],
+  [7.28,.160,.200,-.162],
+  [7.38,.105,.152,-.118],
+  [7.45,.048,.098,-.066],
+  [7.485,.006,.034,.022]
+ ];
+ var SLOPES=curveSlopes(ROWS);
+ function ubSection(y){
+  if(y<=MESH_TOP)return torsoSection(y);
+  return {width:sampleCurve(ROWS,SLOPES,y,1),front:sampleCurve(ROWS,SLOPES,y,2),back:sampleCurve(ROWS,SLOPES,y,3)};
+ }
+ /* The abdomen's anterior relief (abdominalPlane in the source),
+    replicated so the overlap band coincides with the abdomen surface;
+    faded out above the mesh top. hollow/hood/lowerFold/tendinous are
+    navel-centred gaussians that are ~0 for y>=4.28 and are omitted. */
+ function ubRelief(x,y){
+  var dy=y-NAVEL,ax=Math.abs(x);
+  var rise=smooth(-.115,.755,dy),belly=gauss(dy,.315,.48);
+  var p=.016*gauss(dy,.025,.29)*gauss(x,0,.28)
+   +.025*gauss(ax,.12+.052*rise,.125+.030*rise)*belly
+   -.0065*gauss(x,.004*Math.sin(5*y),.043)*gauss(dy,.365,.37)
+   -.007*gauss(dy,.475+.13*ax,.040)*gauss(ax,.16,.12)
+   +.021*gauss(ax,.34+.12*rise,.128)*gauss(dy,.275,.39)
+   -.009*gauss(ax,.265+.074*rise,.060)*gauss(dy,.325,.35);
+  return y<=MESH_TOP?p:p*(1-smooth(MESH_TOP,4.60,y));
+ }
+ /* Ring heights: denser where curvature is high (bust, shoulders,
+    jaw, crown). Piecewise-linear in v. */
+ var YS=[4.28,4.32,4.36,4.395,4.46,4.52,4.60,4.68,4.80,4.92,5.00,5.08,5.19,5.30,5.41,5.52,5.61,5.70,5.77,5.84,5.89,5.94,5.99,6.04,6.08,6.12,6.16,6.20,6.26,6.32,6.38,6.44,6.48,6.52,6.59,6.66,6.74,6.82,6.90,6.98,7.06,7.14,7.21,7.28,7.34,7.38,7.42,7.45,7.475,7.485];
+ function ubY(v){
+  var n=YS.length-1,f=v*n,i=Math.min(n-1,Math.floor(f)),t=f-i;
+  return YS[i]+(YS[i+1]-YS[i])*t;
+ }
+ function ubPoint(u,v){
+  var y=ubY(v),a=(u-.5)*TAU,sn=Math.sin(a),cs=Math.cos(a);
+  var s=ubSection(y);
+  var off=y<MESH_TOP?.0035*(MESH_TOP-y)/(MESH_TOP-START_Y):0;
+  var hw=s.width+off,fr=s.front+off,bk=s.back-off;
+  var x=hw*sn,z=.5*(fr+bk)+.5*(fr-bk)*cs;
+  if(y<4.62)z+=smooth(.06,.89,cs)*ubRelief(x,y);
+  return new THREE.Vector3(x,y,z);
+ }
+
+ /* ----- skin material: same factory, chunks and uniforms as the
+    author's abdomen mesh, minus its navel/belt terms ----- */
+ var SKIN_FRAG=common+skinLayers+torsoLight+`
+void main(){
+ vec3 N=normalize(vNormal);
+ float angle=(vUv.x-.5)*tau,front=smoothstep(.20,.90,cos(angle));
+ float warmth=.07*front;
+ float golden=.20+.32*abs(sin(angle));
+ SkinLayer skin=sampleSkin(N,warmth,golden,-.016);
+ vec3 color=illuminateSkin(skin,0.,1.);
+ gl_FragColor=vec4(lightTorso(color,skin.normal),1.);
+}`;
+ var skinUniformSet=Object.assign({},skinUniforms(5,.51,.31),{edgeTexture:{value:edgeTexture}});
+ var ubGeo=grid(160,190,ubPoint);
+ (function(){ /* continue the abdomen's uv.y metric scale */
+  var pos=ubGeo.attributes.position,uvA=ubGeo.attributes.uv;
+  for(var k=0;k<pos.count;k++)uvA.setY(k,(pos.getY(k)-START_Y)/1.72);
+ })();
+ var ubSkin=new THREE.Mesh(ubGeo,surfaceMaterial(SKIN_FRAG,skinUniformSet));
+
+ /* ----- hair cap ----- */
+ function hairSection(y){
+  var s=ubSection(y),c=.5*(s.front+s.back);
+  return {hw:s.width*1.06+.014,fr:c+(s.front-c)*1.06+.014,bk:c+(s.back-c)*1.06-.014};
+ }
+ function hairPoint(u,v){
+  var a=(u-.5)*TAU,sn=Math.sin(a),cs=Math.cos(a);
+  var edge=6.68+.30*Math.pow(Math.max(cs,0),1.6)-.10*Math.max(-cs,0);
+  var y=edge+(7.52-edge)*Math.pow(v,.92);
+  var s=hairSection(y);
+  return new THREE.Vector3(s.hw*sn,y,.5*(s.fr+s.bk)+.5*(s.fr-s.bk)*cs);
+ }
+ var HAIR_FRAG=common+torsoLight+`
+void main(){
+ vec3 N=normalize(vNormal);
+ vec3 V=sightLine();
+ vec3 L=normalize(vec3(-.73,.52,.87));
+ float wrap=clamp((dot(N,L)+.38)/1.38,0.,1.);
+ vec3 col=vec3(.020,.021,.026)*(.34+.90*wrap);
+ vec3 H=normalize(L+V);
+ float sp=pow(max(dot(N,H),0.),70.)*.55+pow(max(dot(N,H),0.),10.)*.08;
+ col+=vec3(.72,.78,.86)*sp;
+ col+=vec3(.09,.10,.12)*pow(max(dot(N,edgeLight()),0.),3.);
+ gl_FragColor=vec4(lightTorso(col,N),1.);
+}`;
+ var hairGeo=grid(160,44,hairPoint);
+ var hairMesh=new THREE.Mesh(hairGeo,surfaceMaterial(HAIR_FRAG,{edgeTexture:{value:edgeTexture}},{side:THREE.DoubleSide}));
+
+ var ubGroup=new THREE.Group();
+ ubGroup.add(ubSkin);ubGroup.add(hairMesh);
+ body.add(ubGroup);
+
+ /* ----- toggles in 观察设置, next to the rain controls ----- */
+ var fs=null;
+ try{fs=document.querySelector('fieldset.inspect-options')||(rainToggle&&rainToggle.closest('fieldset'));}catch(e){}
+ var diagEl=document.querySelector('#rainDiag');
+ var ubDiag=document.createElement('div');
+ ubDiag.id='ubDiag';
+ ubDiag.style.cssText='flex-basis:100%;font-size:11px;line-height:1.5;color:#8a938a;letter-spacing:.02em';
+ function ubDiagRender(){
+  ubDiag.textContent='上半身 '+(ubGroup.visible?'开':'关')+' · 头发 '+(hairMesh.visible?'开':'关')
+   +' · 躯干顶点 '+ubGeo.attributes.position.count+' · 发帽顶点 '+hairGeo.attributes.position.count;
+ }
+ function mkToggle(id,text,checked,onChange){
+  var lab=document.createElement('label');
+  var inp=document.createElement('input');
+  inp.type='checkbox';inp.id=id;inp.checked=checked;
+  inp.addEventListener('change',function(){onChange(inp.checked);ubDiagRender();});
+  lab.appendChild(inp);lab.appendChild(document.createTextNode(' '+text));
+  return lab;
+ }
+ if(fs){
+  var bodyLab=mkToggle('ubToggle','上半身',true,function(on){ubGroup.visible=on;});
+  var hairLab=mkToggle('ubHairToggle','头发',true,function(on){hairMesh.visible=on;});
+  if(diagEl&&diagEl.parentNode===fs){fs.insertBefore(bodyLab,diagEl);fs.insertBefore(hairLab,diagEl);fs.insertBefore(ubDiag,diagEl);}
+  else{fs.appendChild(bodyLab);fs.appendChild(hairLab);fs.appendChild(ubDiag);}
+ }
+ ubDiagRender();
+ window.__ubDiag={group:ubGroup,skin:ubSkin,hair:hairMesh};
+})();
+
 </script>
 </body></html>
