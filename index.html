@@ -8264,37 +8264,50 @@ function animate(ms){
 requestAnimationFrame(animate);
 
 </script><script>
-/* Rain / wet-look extension v5 (added 2026-12-01; v5 same day).
-   Attribution: the water-effect technique in this version is ported from
-   the MIT-licensed independent recreation MartinDelophy/yusi-wet-denier-lab
-   (MIT License) — its stain-point data model (uniform vec4 stains[24]:
-   local-space centre + radius), its in-shader blob+drip stain shape, and
-   its wet shading approach (darken + show the skin through the wet fabric)
+/* Rain / wet-look extension v6 (added 2026-12-01; v6 same day).
+   Attribution: the water-effect technique is ported from the
+   MIT-licensed independent recreation MartinDelophy/yusi-wet-denier-lab
+   (MIT License) — its stain-point data model (uniform vec4 stains:
+   centre + radius), its in-shader blob+drip stain shape, and its wet
+   shading approach (darken + show the skin through the wet fabric)
    are adapted here to this app's materials. The original 雨丝 site
-   (© Newton Quan, all rights reserved) ships only obfuscated code; none of
-   it was used. Everything else (injection self-check + retry, diagnostics,
-   puddle anchoring, rain streaks, pour-mode UI) is carried over from
+   (© Newton Quan, all rights reserved) ships only obfuscated code; none
+   of it was used. Everything else (injection self-check + retry,
+   diagnostics, puddle anchoring, rain streaks, pour-mode UI) is from
    v3/v4 of this extension. No original code is modified.
-   Why the port: v3/v4 proved the plumbing on the user's phone (diag
-   注入 5/5, 湿润 .96, pour hits registering) yet the clothes read dry —
-   a UV canvas of soft radial stamps plus multiply-darkening is nearly
-   invisible on near-black sheer fabric. The recreation instead keeps up
-   to 24 stains per material as 3D points in the mesh's own local space
-   (the space of the vLocal varying, i.e. the position attribute), and
-   evaluates each stain per-pixel in the fragment shader: a disc whose
-   rim is perturbed by high-frequency noise (irregular organic edge),
-   plus a narrow meandering drip streak that runs DOWN (-y) from the
-   stain centre for up to 4 radii. Stains therefore sit exactly where
-   the water landed, wrap the surface with no UV seams, stay crisp at
-   any zoom, and their tails always point at the feet. Wet shading
-   follows the source: darken toward a deep cool tone and cut density
-   hard so the real skin mesh underneath shows through (the source
-   mixes toward its skin colour; here the skin is a separate mesh
-   composited by alpha, so cutting density is the same effect), mute
-   the knit grain, and add gloss. Radii/frequencies from the source are
-   scaled by ~4.8, the ratio of the two models' leg lengths. Stains
-   persist until 擦干 (the source behaves the same); the global rain
-   base level still rises/decays as in v2-v4. */
+   v6 fixes two defects the user found in v5 ("画新的旧的就没了" and
+   "有偏倚"):
+   (1) DISAPPEARING STAINS. v5 anchored each stain to a fixed point of
+   the position attribute (vLocal space) and recycled 24 slots in a
+   plain ring. But this app rewrites the position attribute under a
+   fabric point all the time — the skirt drape flush() rebuilds it
+   from the particle sim every frame, setLegPose() rewrites the leg
+   arrays per pose row, updateTearRelief() delta-shifts them — so the
+   fabric slid out of the fixed 3D stain balls and old stains visually
+   vanished; and with rain seeding dropping 1-2 stains every .14-.36s
+   at random vertices, the 24-slot ring silently overwrote the oldest
+   (often the user's poured) stains within seconds.
+   (2) OFFSET STAINS. A fixed 3D ball intersects a moving, curved
+   surface in a patch whose centre wanders as the surface moves.
+   v6 therefore anchors stains in UV space (vec4 = u, v, radius,
+   seed): the uv attribute is never rewritten by sim, pose or tear
+   code — the app itself maps skirt render vertices to sim particles
+   BY uv — so a stain is glued to its fabric point under simulation,
+   posing and touch displacement, and hit.uv from the raycaster drops
+   it exactly under the fingertip. Blob/drip are evaluated in a
+   per-garment metric-corrected UV space (uMetric = circumference at
+   v=0, circumference at v=1, v-span, all in the app's local length
+   units) so stains stay roundish; u wraps around the leg/skirt.
+   For every garment here v=0 is the lower end (ankle / hem / toes)
+   and v=1 the top, so drips run toward -v, i.e. toward the feet.
+   State is now held per MESH in one canonical record (48 slots);
+   injection is strictly idempotent — it never replaces a live
+   uStains binding or resets the array, and a rebuilt material on the
+   same mesh rebinds the same array, so stains survive clicks,
+   retries and wardrobe rebuilds until 擦干. Slot reuse happens only
+   when all 48 are live, and then evicts the smallest (ties: oldest).
+   Wet shading is unchanged from v5 (deep cool mix + density cut so
+   the skin shows through + gloss); radii keep v5's scale. */
 (function(){
  'use strict';
  var rainToggle=document.querySelector('#rainToggle');
@@ -8306,7 +8319,7 @@ requestAnimationFrame(animate);
  if(dryBtn)dryBtn.style.cssText='font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid #69796b44;background:#e7e8de;color:inherit;cursor:pointer';
 
  /* ----- diagnostics (the screenshot evidence channel) ----- */
- var DIAG={injected:0,total:0,uWet:0,stains:0,pourHits:0,pourTries:0,puddle:0,ver:'v5'};
+ var DIAG={injected:0,total:0,uWet:0,stains:0,slots:0,pourHits:0,pourTries:0,puddle:0,ver:'v6'};
  window.__rainDiag=DIAG;
  var diagEl=document.createElement('div');
  diagEl.id='rainDiag';
@@ -8316,72 +8329,110 @@ requestAnimationFrame(animate);
  if(!fsHost)fsHost=rainToggle.parentNode;
  if(fsHost)fsHost.appendChild(diagEl);
  function diagRender(){
-  diagEl.textContent='诊断 注入 '+DIAG.injected+'/'+DIAG.total+' · 湿润 '+DIAG.uWet.toFixed(2)+' · 湿斑 '+DIAG.stains+' · 泼水命中 '+DIAG.pourHits+' · 水洼 '+DIAG.puddle.toFixed(2);
+  diagEl.textContent='诊断 注入 '+DIAG.injected+'/'+DIAG.total+' · 湿润 '+DIAG.uWet.toFixed(2)+' · 湿斑 '+DIAG.stains+'/'+DIAG.slots+' · 泼水命中 '+DIAG.pourHits+' · 水洼 '+DIAG.puddle.toFixed(2);
  }
  diagRender();
 
- /* ----- stain store (ported model): per material, up to 24 stains,
-    each a THREE.Vector4(localX, localY, localZ, radius); w<=0 = empty.
-    A new stain landing within .10 of a live one grows it instead of
-    taking a new slot (source behaviour, scaled); otherwise a ring
-    buffer overwrites the oldest slot. ----- */
- var MAXS=24,MERGE_D=.10,MAX_R=.43;
- var stainRecs=new Map();
- function recFor(mat){
-  var rec=stainRecs.get(mat);
+ /* ----- stain store (ported model, v6 anchoring): per MESH, up to
+    48 stains, each a THREE.Vector4(u, v, radius, seed); z<=0 = empty.
+    One canonical record per mesh (WeakMap), created once and never
+    replaced: injection only ever BINDS rec.arr into a material's
+    uniforms, so retries/clicks/material rebuilds cannot reset state.
+    A new stain landing within MERGE_D (metric-corrected UV distance,
+    local length units) of a live one grows it instead of taking a
+    slot (source behaviour); otherwise the first free slot is used;
+    only when all 48 are live does a new stain evict the smallest
+    (ties: the oldest by sequence number). ----- */
+ var MAXS=48,MERGE_D=.12,MAX_R=.45;
+ var METRICS={
+  leg:{value:new THREE.Vector3(1.15,3.05,3.92)},
+  foot:{value:new THREE.Vector3(.85,.85,1.05)},
+  skirt:{value:new THREE.Vector3(6.2,4.6,1.05)}
+ };
+ var stainRecs=new WeakMap(),stainRecSet=new Set();
+ function kindOf(mesh){
+  if(skirtMesh&&mesh===skirtMesh)return 'skirt';
+  if(mesh.userData&&mesh.userData.foot)return 'foot';
+  var g=mesh.geometry;
+  if(g&&g.getAttribute&&g.getAttribute('footCourse'))return 'foot';
+  return 'leg';
+ }
+ function recFor(mesh){
+  var rec=stainRecs.get(mesh);
   if(rec)return rec;
   var arr=[];
   for(var i=0;i<MAXS;i++)arr.push(new THREE.Vector4(0,0,0,0));
-  rec={arr:arr,next:0};
-  stainRecs.set(mat,rec);
+  rec={arr:arr,seq:new Float64Array(MAXS),nextSeq:1,used:0,countU:{value:0},metric:METRICS[kindOf(mesh)]};
+  stainRecs.set(mesh,rec);stainRecSet.add(rec);
   return rec;
  }
- function markWetLocal(mesh,local,radius){
-  var rec=stainRecs.get(mesh.material);
-  if(!rec)return false;
-  var arr=rec.arr,i,s,close=null;
+ function metricDist(rec,s,u,v){
+  var m=rec.metric.value,circ=m.x+(m.y-m.x)*Math.min(1,Math.max(0,s.y));
+  var du=u-s.x;du-=Math.floor(du+.5);
+  var dx=du*circ,dy=(v-s.y)*m.z;
+  return Math.hypot(dx,dy);
+ }
+ function markWetUV(mesh,u,v,radius){
+  var rec=recFor(mesh),arr=rec.arr,i,s,close=null,free=-1,small=-1;
   for(i=0;i<MAXS;i++){
    s=arr[i];
-   if(s.w>0&&Math.hypot(s.x-local.x,s.y-local.y,s.z-local.z)<MERGE_D){close=s;break;}
+   if(s.z>0){
+    if(metricDist(rec,s,u,v)<MERGE_D){close=s;break;}
+    if(small<0||s.z<arr[small].z||(s.z===arr[small].z&&rec.seq[i]<rec.seq[small]))small=i;
+   }else if(free<0)free=i;
   }
-  if(close)close.w=Math.min(MAX_R,Math.max(close.w,radius)*1.13);
-  else{arr[rec.next].set(local.x,local.y,local.z,radius);rec.next=(rec.next+1)%MAXS;}
+  if(close){close.z=Math.min(MAX_R,Math.max(close.z,radius)*1.13);return true;}
+  var slot=free>=0?free:small;
+  if(slot<0)return false;
+  arr[slot].set(u,v,radius,Math.random()*10);
+  rec.seq[slot]=rec.nextSeq++;
+  if(slot>=rec.used){rec.used=slot+1;rec.countU.value=rec.used;}
   return true;
  }
- function markWet(mesh,worldPoint,radius){
-  return markWetLocal(mesh,mesh.worldToLocal(worldPoint.clone()),radius);
- }
  function countStains(){
-  var n=0;
-  stainRecs.forEach(function(rec){for(var i=0;i<MAXS;i++)if(rec.arr[i].w>0)n++;});
+  var n=0,slots=0;
+  stainRecSet.forEach(function(rec){slots+=MAXS;for(var i=0;i<MAXS;i++)if(rec.arr[i].z>0)n++;});
+  DIAG.slots=slots;
   return n;
  }
  function clearStains(){
-  stainRecs.forEach(function(rec){for(var i=0;i<MAXS;i++)rec.arr[i].w=0;});
+  stainRecSet.forEach(function(rec){
+   for(var i=0;i<MAXS;i++)rec.arr[i].z=0;
+   rec.used=0;rec.countU.value=0;
+  });
  }
 
- /* ----- robust, self-verifying shader injection -----
-    Same plumbing as v3/v4 (whitespace-tolerant anchors, verified by
-    checking the fragment for 'uStains' afterwards, retried on a timer
-    and on taps). The wet code itself is the ported stain evaluation:
-    it is inserted before the LAST gl_FragColor of the stocking
+ /* ----- robust, self-verifying, IDEMPOTENT shader injection -----
+    Same anchors as v3-v5 (whitespace-tolerant, verified by checking
+    the fragment for 'uStains' afterwards, retried on a timer and on
+    taps; inserted before the LAST gl_FragColor of the stocking
     fragment and right after the skirt's unique bell() line, where C
-    (and density, stockings only) are the exact values fed to the
-    output — verified by text assembly in the v3/v4 rounds. */
+    and density are the exact values fed to the output). v6 change:
+    patching never touches a fragment that already contains 'uStains',
+    and uniform binding only fills in missing/mismatched entries with
+    the mesh's canonical record — a retry can therefore never reset
+    live stains. The stain evaluation itself is the ported blob+drip,
+    re-anchored from vLocal to vUv (see header). */
  var uWet={value:0},uWetFlow={value:0};
- var DECL='uniform float uWet;\nuniform float uWetFlow;\nuniform vec4 uStains[24];\n';
+ var DECL='uniform float uWet;\nuniform float uWetFlow;\nuniform vec4 uStains[48];\nuniform vec3 uMetric;\nuniform int uStainCount;\n';
  var STAIN_LOOP=[
   'float stainWet=0.;',
-  'for(int i=0;i<24;i++){',
+  'for(int i=0;i<48;i++){',
+  ' if(i>=uStainCount)break;',
   ' vec4 mark=uStains[i];',
-  ' if(mark.w<=0.)continue;',
-  ' vec3 delta=vLocal-mark.xyz;',
-  ' float radius=mark.w;',
-  ' float ripple=.86+.14*sin(dot(vLocal,vec3(22.3,30.4,17.1)));',
-  ' float blob=1.-smoothstep(radius*.67,radius*ripple,length(delta));',
-  ' float meander=sin(delta.y*11.7+mark.x*45.)*.029;',
-  ' float drip=1.-smoothstep(radius*.06+.010,radius*.12+.019,length(vec2(delta.x+meander,delta.z*.66)));',
-  ' drip*=smoothstep(-radius*4.,-radius*.55,delta.y)*(1.-step(0.,delta.y));',
+  ' if(mark.z<=0.)continue;',
+  ' float radius=mark.z;',
+  ' vec2 sduv=vUv-mark.xy;',
+  ' sduv.x-=floor(sduv.x+.5);',
+  ' float scirc=mix(uMetric.x,uMetric.y,clamp(mark.y,0.,1.));',
+  ' vec2 smet=vec2(sduv.x*scirc,sduv.y*uMetric.z);',
+  ' vec2 spos=vec2(vUv.x*scirc,vUv.y*uMetric.z);',
+  ' float ripple=.86+.14*sin(dot(spos,vec2(22.3,30.4))+mark.w*39.);',
+  ' float blob=1.-smoothstep(radius*.67,radius*ripple,length(smet));',
+  ' float meander=sin(-smet.y*11.7+mark.w*83.)*.029;',
+  ' float sdripX=smet.x+meander;',
+  ' float drip=1.-smoothstep(radius*.06+.010,radius*.12+.019,abs(sdripX));',
+  ' drip*=smoothstep(-radius*4.,-radius*.55,smet.y)*(1.-step(0.,smet.y));',
   ' stainWet=max(stainWet,max(blob,drip*.65));',
   '}'
  ].join('\n');
@@ -8402,28 +8453,39 @@ requestAnimationFrame(animate);
  ].join('\n');
  var skirtMesh=(typeof skirt!=='undefined'&&skirt&&skirt.isMesh)?skirt:null;
  var pourTargets=[];
- function patchStocking(mat){
+ /* Bind the mesh's canonical stain record into the material. Only
+    missing or mismatched entries are written; a live binding (and
+    therefore the stains themselves) is never replaced or reset. */
+ function bindUniforms(mesh,mat){
+  var rec=recFor(mesh),u=mat.uniforms;
+  if(!u.uWet)u.uWet=uWet;
+  if(!u.uWetFlow)u.uWetFlow=uWetFlow;
+  if(!u.uStains||u.uStains.value!==rec.arr)u.uStains={value:rec.arr};
+  if(!u.uMetric||u.uMetric.value!==rec.metric.value)u.uMetric=rec.metric;
+  if(!u.uStainCount||u.uStainCount!==rec.countU)u.uStainCount=rec.countU;
+ }
+ function patchStocking(mesh,mat){
   var s=mat.fragmentShader;
-  if(typeof s!=='string'||s.indexOf('uStains')>=0)return;
+  if(typeof s!=='string'||s.indexOf('uStains')>=0){bindUniforms(mesh,mat);return;}
   if(!/density\s*\*\s*intact/.test(s))return;
   var mi=s.indexOf('void main(){');if(mi<0)return;
   s=s.slice(0,mi)+DECL+s.slice(mi);
   var gi=s.lastIndexOf('gl_FragColor');if(gi<0)return;
   s=s.slice(0,gi)+STOCK_WET+'\n'+s.slice(gi);
   mat.fragmentShader=s;
-  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uStains={value:recFor(mat).arr};
+  bindUniforms(mesh,mat);
   mat.needsUpdate=true;
  }
- function patchSkirt(mat){
+ function patchSkirt(mesh,mat){
   var s=mat.fragmentShader;
-  if(typeof s!=='string'||s.indexOf('uStains')>=0)return;
+  if(typeof s!=='string'||s.indexOf('uStains')>=0){bindUniforms(mesh,mat);return;}
   var ai=s.indexOf(SK_ANCHOR);if(ai<0)return;
   var mi=s.indexOf('void main(){');if(mi<0)return;
   s=s.slice(0,mi)+DECL+s.slice(mi);
   ai=s.indexOf(SK_ANCHOR)+SK_ANCHOR.length;
   s=s.slice(0,ai)+'\n'+SK_WET+s.slice(ai);
   mat.fragmentShader=s;
-  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uStains={value:recFor(mat).arr};
+  bindUniforms(mesh,mat);
   mat.needsUpdate=true;
  }
  function tryInject(){
@@ -8434,9 +8496,9 @@ requestAnimationFrame(animate);
    var isS=/density\s*\*\s*intact/.test(mat.fragmentShader);
    var isK=skirtMesh&&o===skirtMesh;
    if(!isS&&!isK)return;
+   if(o.isMesh){if(isS)patchStocking(o,mat);else patchSkirt(o,mat);}
    if(!seen.has(mat)){
     seen.add(mat);total++;
-    if(mat.fragmentShader.indexOf('uStains')<0){if(isS)patchStocking(mat);else patchSkirt(mat);}
     if(mat.fragmentShader.indexOf('uStains')>=0)injected++;
    }
    if(o.isMesh&&(isS||isK)&&mat.fragmentShader.indexOf('uStains')>=0)pourTargets.push(o);
@@ -8544,8 +8606,8 @@ requestAnimationFrame(animate);
   for(var i=0;i<pourTargets.length;i++){var g=pourTargets[i].geometry;if(g&&g.computeBoundingSphere)g.computeBoundingSphere();}
   var hits=ray.intersectObjects(pourTargets,false);
   for(var j=0;j<hits.length;j++){
-   if(!hits[j].point)continue;
-   if(markWet(hits[j].object,hits[j].point,big?0.22:0.145)){DIAG.pourHits++;return;}
+   if(!hits[j].uv)continue;
+   if(markWetUV(hits[j].object,hits[j].uv.x,hits[j].uv.y,big?0.22:0.145)){DIAG.pourHits++;return;}
   }
  }
  stage.addEventListener('pointerdown',function(e){
@@ -8567,17 +8629,16 @@ requestAnimationFrame(animate);
  stage.addEventListener('pointerup',endPour,true);
  stage.addEventListener('pointercancel',endPour,true);
 
- /* ----- rain seeding: drop stains straight onto random cloth
-    vertices (the source picks random surface points the same way);
-    a vertex position IS a local-space point, ready for markWetLocal. */
- var tmpV=new THREE.Vector3();
+ /* ----- rain seeding: drop stains onto random cloth vertices
+    (the source picks random surface points the same way); a vertex's
+    uv IS its fabric identity, ready for markWetUV. ----- */
  function seedRain(){
   if(!pourTargets.length)return;
   var mesh=pourTargets[(Math.random()*pourTargets.length)|0];
-  var posA=mesh.geometry&&mesh.geometry.attributes&&mesh.geometry.attributes.position;
-  if(!posA||!posA.count)return;
-  tmpV.fromBufferAttribute(posA,(Math.random()*posA.count)|0);
-  markWetLocal(mesh,tmpV,.12+Math.random()*.12);
+  var uvA=mesh.geometry&&mesh.geometry.attributes&&mesh.geometry.attributes.uv;
+  if(!uvA||!uvA.count)return;
+  var id=(Math.random()*uvA.count)|0;
+  markWetUV(mesh,uvA.getX(id),uvA.getY(id),.10+Math.random()*.10);
  }
 
  /* ----- 擦干 ----- */
