@@ -8571,6 +8571,8 @@ requestAnimationFrame(animate);
  function setPour(on){
   pourOn=on;pouring=false;
   if(pourToggle)pourToggle.checked=on;
+  var _tbp=document.getElementById('tbPour');
+  if(_tbp)_tbp.setAttribute('aria-pressed',on?'true':'false');
   badge.style.display=on?'block':'none';
   canvasEl.style.cursor=on?'crosshair':'';
  }
@@ -8649,6 +8651,54 @@ requestAnimationFrame(animate);
  });
  rainToggle.addEventListener('change',function(){raining=rainToggle.checked;});
 
+/* ----- toolbar buttons: 下雨 / 泼水 / 擦干 moved OUT of settings -----
+   Appended at the END of nav.contact-tools, copying the native
+   sole-toggle pill pattern (脚底 / 站姿 buttons: same class, same
+   inline-SVG + label markup, .contact-tools svg CSS applies), so
+   they are visually indistinguishable from native buttons. Active
+   styling is [aria-pressed=true]-driven in the app's own CSS, which
+   the toggles mirror. State stays single-sourced in the existing
+   controls: the rain button flips #rainToggle and fires its change
+   event (all rain logic unchanged), the pour button calls setPour
+   (which also syncs this button — see setPour), the dry button
+   clicks the existing #dryOff. The settings-panel controls remain
+   in place and fully working; syncTb() in the main loop keeps the
+   toolbar aria-pressed states aligned with `raining` / `pourOn`
+   no matter which surface changed them. */
+var tbRain=null,tbPour=null;
+function syncTb(){
+ if(tbRain)tbRain.setAttribute('aria-pressed',raining?'true':'false');
+ if(tbPour)tbPour.setAttribute('aria-pressed',pourOn?'true':'false');
+}
+(function(){
+ var nav=document.querySelector('nav.contact-tools');
+ if(!nav)return;
+ function mkBtn(id,label,title,svg,pressed){
+  var b=document.createElement('button');
+  b.type='button';b.id=id;b.className='sole-toggle';b.title=title;
+  if(pressed!==null)b.setAttribute('aria-pressed',pressed?'true':'false');
+  b.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24">'+svg+'</svg>'+label;
+  return b;
+ }
+ tbRain=mkBtn('tbRain','下雨','下雨开关（与设置里的「下雨」同步）',
+  '<path d="M6.5 15.5a4 4 0 0 1-.4-7.97 6 6 0 0 1 11.6 1.2A3.6 3.6 0 0 1 17.5 15.5h-11Z"/><path d="M8.5 18.5l-.8 2M12.8 18.5l-.8 2M17.1 18.5l-.8 2"/>',false);
+ tbPour=mkBtn('tbPour','泼水','泼水模式（与设置里的「泼水」同步）',
+  '<path d="M12 3.5c2.8 3.4 5 6.2 5 9a5 5 0 0 1-10 0c0-2.8 2.2-5.6 5-9Z"/><path d="M9.6 12.8a2.6 2.6 0 0 0 1.9 2.9"/>',false);
+ var tbDry=mkBtn('tbDry','擦干','擦干全部湿斑（与设置里的「擦干」相同）',
+  '<circle cx="12" cy="12" r="3.6"/><path d="M12 3v2.4M12 18.6V21M3 12h2.4M18.6 12H21M5.6 5.6l1.7 1.7M16.7 16.7l1.7 1.7M18.4 5.6l-1.7 1.7M7.3 16.7l-1.7 1.7"/>',null);
+ tbRain.addEventListener('click',function(){
+  rainToggle.checked=!rainToggle.checked;
+  rainToggle.dispatchEvent(new Event('change'));
+  tbRain.setAttribute('aria-pressed',rainToggle.checked?'true':'false');
+ });
+ tbPour.addEventListener('click',function(){setPour(!pourOn);});
+ tbDry.addEventListener('click',function(){if(dryBtn)dryBtn.click();});
+ nav.appendChild(tbRain);
+ nav.appendChild(tbPour);
+ nav.appendChild(tbDry);
+ DIAG.ver='v6.1';
+})();
+
  /* ----- main loop ----- */
  var last=performance.now(),spotAcc=0,spotWait=.4,diagAcc=0;
  function tick(now){
@@ -8671,7 +8721,7 @@ requestAnimationFrame(animate);
   puddle.material.opacity+=(pTarget-puddle.material.opacity)*Math.min(1,dt*1.5);
   puddle.visible=puddle.material.opacity>.012;
   DIAG.uWet=wetLevel;DIAG.puddle=puddle.material.opacity;
-  diagAcc+=dt;if(diagAcc>.5){diagAcc=0;DIAG.stains=countStains();diagRender();}
+  diagAcc+=dt;if(diagAcc>.5){diagAcc=0;DIAG.stains=countStains();diagRender();syncTb();}
   var targetOp=raining?.34:0;
   rainMat.opacity+=(targetOp-rainMat.opacity)*Math.min(1,dt*5);
   rain.visible=rainMat.opacity>.01;
