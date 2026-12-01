@@ -8264,22 +8264,23 @@ function animate(ms){
 requestAnimationFrame(animate);
 
 </script><script>
-/* Rain / wet-look extension v2 (added 2026-12-01; upgraded the same day to
-   Wet-Denier-style LOCAL wetness). Self-contained like v1: no original code
-   is modified. This block reads the app's globals (scene, camera, skirt,
-   body), injects shared wet uniforms into the stocking/skirt fragment
-   shaders at runtime (the app's own patching style), and drives rain,
-   wetness and the puddle from its own rAF loop.
-   v2 vs v1: wetness is now a pair of canvas textures in UV space —
-   stockings 512x768 and skirt 512x384 (same proportions and the same
-   px=uv.x*w, py=(1-uv.y)*h mapping the app's own tear masks use, so +y on
-   the canvas points toward the feet). A new 泼水 toggle stamps irregular
-   soft-edged wet blobs where the user drags on the legs/skirt; every frame
-   the canvas content bleeds a few px toward the feet and fades slowly, so
-   patches grow downward streak trails and droplets collect at the feet.
-   Global rain still raises a base wet level and now also seeds small
-   running spots. A dark reflective puddle fades in under the feet while
-   raining, and the 擦干 button wipes all wet state instantly. */
+/* Rain / wet-look extension v3 (added 2026-12-01; v3 same day).
+   v2's single-shot shader injection produced no visible wet effect on the
+   user's phone even though its plain-JS parts (rain streaks, pour badge)
+   worked. Text-level audit of v2 proved the anchor string DOES match the
+   runtime-assembled fragment verbatim, so v3 does not trust any single
+   step: the injection is whitespace-tolerant, verifies itself in code,
+   retries on a timer and on user taps (in case materials are created or
+   rebuilt late), and reports its state on a small diagnostic line inside
+   this settings fieldset (mirrored to window.__rainDiag). Wetness is a
+   pair of canvas textures in UV space (stockings 512x768, skirt 512x384,
+   same px=uv.x*w, py=(1-uv.y)*h mapping the app's own tear masks use, so
+   +y on the canvas points toward the feet). The 泼水 toggle stamps
+   irregular soft-edged wet blobs where the user drags; every frame the
+   canvas content bleeds a few px toward the feet and fades slowly. Global
+   rain raises a base wet level and seeds small running spots. The puddle
+   is anchored to the app's own foot-shadow plane. 擦干 wipes all wet
+   state instantly. No original code is modified. */
 (function(){
  'use strict';
  var rainToggle=document.querySelector('#rainToggle');
@@ -8289,6 +8290,21 @@ requestAnimationFrame(animate);
  var canvasEl=document.querySelector('#scene');
  if(!rainToggle||typeof THREE==='undefined'||typeof scene==='undefined'||!stage||!canvasEl)return;
  if(dryBtn)dryBtn.style.cssText='font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid #69796b44;background:#e7e8de;color:inherit;cursor:pointer';
+
+ /* ----- diagnostics (the screenshot evidence channel) ----- */
+ var DIAG={injected:0,total:0,uWet:0,canvasMean:0,pourHits:0,pourTries:0,puddle:0,ver:'v3'};
+ window.__rainDiag=DIAG;
+ var diagEl=document.createElement('div');
+ diagEl.id='rainDiag';
+ diagEl.style.cssText='flex-basis:100%;font-size:11px;line-height:1.5;color:#8a938a;letter-spacing:.02em';
+ var fsHost=null;
+ try{fsHost=rainToggle.closest('fieldset');}catch(e){}
+ if(!fsHost)fsHost=rainToggle.parentNode;
+ if(fsHost)fsHost.appendChild(diagEl);
+ function diagRender(){
+  diagEl.textContent='诊断 注入 '+DIAG.injected+'/'+DIAG.total+' · 湿润 '+DIAG.uWet.toFixed(2)+' · 湿布 '+DIAG.canvasMean.toFixed(2)+' · 泼水命中 '+DIAG.pourHits+' · 水洼 '+DIAG.puddle.toFixed(2);
+ }
+ diagRender();
 
  /* ----- wetness canvases (black = dry, white = soaked) ----- */
  function makeWet(w,h){
@@ -8301,11 +8317,6 @@ requestAnimationFrame(animate);
  var scratch=document.createElement('canvas'),scratchX=scratch.getContext('2d');
  var wetDirtyS=false,wetDirtyK=false;
  function markDirty(W){if(W===wetS)wetDirtyS=true;else wetDirtyK=true;}
-
- /* Irregular soft blob: a cluster of jittered radial gradients plus a few
-    satellite droplets, added in 'lighter' so overlaps saturate naturally.
-    Drawn at x-w, x, x+w so blobs wrap around the leg seam like the app's
-    own tear stamps do. */
  function stamp(W,px,py,r,strength){
   var x=W.x,i,off,cx,cy,rr,g,a;
   x.globalCompositeOperation='lighter';
@@ -8330,11 +8341,6 @@ requestAnimationFrame(animate);
   x.globalCompositeOperation='source-over';
   markDirty(W);
  }
-
- /* One flow step: fade the old content a touch, then lay a copy of it a
-    few px lower over itself. Patch tops dry out while their fronts creep
-    toward the feet and stretch into streaks; content reaching the bottom
-    edge piles up there the way droplets gather on the foot. */
  function bleed(W,keep){
   var w=W.w,h=W.h,x=W.x;
   scratch.width=w;scratch.height=h;
@@ -8346,8 +8352,6 @@ requestAnimationFrame(animate);
   x.globalAlpha=1;
   markDirty(W);
  }
-
- /* Cheap average of the stocking canvas, sampled twice a second. */
  var avgC=document.createElement('canvas');avgC.width=16;avgC.height=24;
  var avgX=avgC.getContext('2d',{willReadFrequently:true});
  var avgWet=0,avgTimer=0;
@@ -8361,57 +8365,91 @@ requestAnimationFrame(animate);
   }catch(e){}
  }
 
- /* ----- shader injection (same anchors and style as v1) ----- */
+ /* ----- robust, self-verifying shader injection -----
+    Anchors are whitespace-tolerant; the wet code is inserted before the
+    LAST gl_FragColor of the stocking fragment and right after the skirt's
+    unique bell() line. Every patch is verified (fragment must contain
+    'uWetMap' afterwards) and counted. tryInject re-runs on a timer and on
+    taps, so materials created or rebuilt after this block still get wet. */
  var uWet={value:0},uWetFlow={value:0};
- function inject(mat,map){
-  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uWetMap={value:map};
-  if(mat.fragmentShader.indexOf('uniform sampler2D uWetMap;')<0)
-   mat.fragmentShader=mat.fragmentShader.replace('void main(){','uniform float uWet;\nuniform float uWetFlow;\nuniform sampler2D uWetMap;\nvoid main(){');
- }
- var STOCK_ANCHOR='gl_FragColor=vec4(C,clamp(density*intact,0.,.98));';
+ var DECL='uniform float uWet;\nuniform float uWetFlow;\nuniform sampler2D uWetMap;\n';
  var STOCK_WET=[
   'float texWet=texture2D(uWetMap,vUv).r;',
-  'float wetLoc=clamp(texWet+uWet*.45,0.,1.);',
+  'float wetLoc=clamp(texWet+uWet*.70,0.,1.);',
   'float wetSk=.78+.22*sin(vUv.x*452.+1.7*sin(vUv.y*36.));',
   'float wetRun=pow(.5+.5*sin(vUv.y*260.-uWetFlow*7.+vUv.x*452.),6.);',
   'float wetFk=wetLoc*wetSk;',
-  'C*=1.-.36*wetFk;',
+  'C*=1.-.40*wetFk;',
   'C+=wetFk*(.05+.10*wetRun)*glints*(.4+soft);',
-  'density*=1.-.30*wetFk;'
+  'density*=1.-.34*wetFk;'
  ].join('\n');
- var patched=new Set(),pourTargets=[];
- scene.traverse(function(o){
-  var mat=o.material;
-  if(mat&&!patched.has(mat)&&mat.isShaderMaterial&&typeof mat.fragmentShader==='string'&&mat.fragmentShader.indexOf(STOCK_ANCHOR)>=0){
-   patched.add(mat);inject(mat,wetS.tex);
-   mat.fragmentShader=mat.fragmentShader.replace(STOCK_ANCHOR,STOCK_WET+'\n'+STOCK_ANCHOR);
-   mat.needsUpdate=true;
-  }
-  if(o.isMesh&&mat&&patched.has(mat))pourTargets.push(o);
- });
- /* Skirt: own wet canvas (its UV space differs from the legs'), otherwise
-    the same treatment; it stays opaque, matching its material design. */
+ var SK_ANCHOR='C*=1.-.075*bell(d,.018,.0055);';
+ var SK_WET=[
+  'float texWetS=texture2D(uWetMap,vUv).r;',
+  'float wetLocS=clamp(texWetS+uWet*.55,0.,1.);',
+  'float wetSkS=.80+.20*sin(vUv.x*226.+1.3*sin(vUv.y*24.));',
+  'float wetFkS=wetLocS*wetSkS;',
+  'C*=1.-.38*wetFkS;',
+  'C+=wetFkS*.045*(.5+.5*sin(vUv.y*300.-uWetFlow*7.+vUv.x*226.));'
+ ].join('\n');
  var skirtMesh=(typeof skirt!=='undefined'&&skirt&&skirt.isMesh)?skirt:null;
- if(skirtMesh&&skirtMesh.material&&!patched.has(skirtMesh.material)){
-  var sm=skirtMesh.material;
-  var SK_OLD='C*=1.-.075*bell(d,.018,.0055);\n gl_FragColor=vec4(C,1.);';
-  if(typeof sm.fragmentShader==='string'&&sm.fragmentShader.indexOf(SK_OLD)>=0){
-   patched.add(sm);inject(sm,wetK.tex);
-   var SK_WET=[
-    'float texWetS=texture2D(uWetMap,vUv).r;',
-    'float wetLocS=clamp(texWetS+uWet*.40,0.,1.);',
-    'float wetSkS=.80+.20*sin(vUv.x*226.+1.3*sin(vUv.y*24.));',
-    'float wetFkS=wetLocS*wetSkS;',
-    'C*=1.-.34*wetFkS;',
-    'C+=wetFkS*.045*(.5+.5*sin(vUv.y*300.-uWetFlow*7.+vUv.x*226.));'
-   ].join('\n');
-   sm.fragmentShader=sm.fragmentShader.replace(SK_OLD,'C*=1.-.075*bell(d,.018,.0055);\n'+SK_WET+'\n gl_FragColor=vec4(C,1.);');
-   sm.needsUpdate=true;
-   pourTargets.push(skirtMesh);
-  }
+ var pourTargets=[];
+ function patchStocking(mat){
+  var s=mat.fragmentShader;
+  if(typeof s!=='string'||s.indexOf('uWetMap')>=0)return;
+  if(!/density\s*\*\s*intact/.test(s))return;
+  var mi=s.indexOf('void main(){');if(mi<0)return;
+  s=s.slice(0,mi)+DECL+s.slice(mi);
+  var gi=s.lastIndexOf('gl_FragColor');if(gi<0)return;
+  s=s.slice(0,gi)+STOCK_WET+'\n'+s.slice(gi);
+  mat.fragmentShader=s;
+  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uWetMap={value:wetS.tex};
+  mat.needsUpdate=true;
  }
+ function patchSkirt(mat){
+  var s=mat.fragmentShader;
+  if(typeof s!=='string'||s.indexOf('uWetMap')>=0)return;
+  var ai=s.indexOf(SK_ANCHOR);if(ai<0)return;
+  var mi=s.indexOf('void main(){');if(mi<0)return;
+  s=s.slice(0,mi)+DECL+s.slice(mi);
+  ai=s.indexOf(SK_ANCHOR)+SK_ANCHOR.length;
+  s=s.slice(0,ai)+'\n'+SK_WET+s.slice(ai);
+  mat.fragmentShader=s;
+  mat.uniforms.uWet=uWet;mat.uniforms.uWetFlow=uWetFlow;mat.uniforms.uWetMap={value:wetK.tex};
+  mat.needsUpdate=true;
+ }
+ function tryInject(){
+  var seen=new Set(),total=0,injected=0;pourTargets=[];
+  scene.traverse(function(o){
+   var mat=o.material;
+   if(!mat||!mat.isShaderMaterial||typeof mat.fragmentShader!=='string')return;
+   var isS=/density\s*\*\s*intact/.test(mat.fragmentShader);
+   var isK=skirtMesh&&o===skirtMesh;
+   if(!isS&&!isK)return;
+   if(!seen.has(mat)){
+    seen.add(mat);total++;
+    if(mat.fragmentShader.indexOf('uWetMap')<0){if(isS)patchStocking(mat);else patchSkirt(mat);}
+    if(mat.fragmentShader.indexOf('uWetMap')>=0)injected++;
+   }
+   if(o.isMesh&&(isS||isK)&&mat.fragmentShader.indexOf('uWetMap')>=0)pourTargets.push(o);
+  });
+  DIAG.total=total;DIAG.injected=injected;
+  diagRender();
+  return total>0&&injected>=total;
+ }
+ var injectDone=tryInject(),injectTries=0;
+ var injectTimer=setInterval(function(){
+  injectTries++;
+  if(tryInject())injectDone=true;
+  if((injectDone&&injectTries>4)||injectTries>24)clearInterval(injectTimer);
+ },700);
+ var lastTapInject=0;
+ document.addEventListener('pointerdown',function(){
+  var now=performance.now();
+  if(now-lastTapInject>1200){lastTapInject=now;tryInject();}
+ },true);
 
- /* ----- puddle under the feet ----- */
+ /* ----- puddle, anchored to the app's own foot-shadow plane ----- */
  var pCan=document.createElement('canvas');pCan.width=pCan.height=256;
  var pX=pCan.getContext('2d');
  var pg=pX.createRadialGradient(128,128,8,128,128,126);
@@ -8421,17 +8459,30 @@ requestAnimationFrame(animate);
  pg2.addColorStop(0,'rgba(190,208,224,.30)');pg2.addColorStop(1,'rgba(190,208,224,0)');
  pX.fillStyle=pg2;pX.fillRect(0,0,256,256);
  var puddle=new THREE.Mesh(new THREE.CircleGeometry(1,42),
-  new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(pCan),transparent:true,opacity:0,depthWrite:false}));
- puddle.rotation.x=-Math.PI/2;puddle.renderOrder=3;puddle.visible=false;
- try{
-  var bb=new THREE.Box3().setFromObject(body);
-  puddle.position.set((bb.min.x+bb.max.x)/2,bb.min.y+.012,(bb.min.z+bb.max.z)/2);
-  var ext=Math.max(bb.max.x-bb.min.x,bb.max.z-bb.min.z);
-  puddle.scale.set(ext*.68,ext*.5,1);
- }catch(e){puddle.position.set(0,.012,.1);puddle.scale.set(1.15,.85,1);}
+  new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(pCan),transparent:true,opacity:0,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));
+ puddle.rotation.x=-Math.PI/2;puddle.renderOrder=4;puddle.visible=false;
+ (function placePuddle(){
+  var shadowPlane=null;
+  scene.traverse(function(o){
+   if(!shadowPlane&&o.isMesh&&o.renderOrder===-1&&o.geometry&&o.geometry.type==='PlaneGeometry')shadowPlane=o;
+  });
+  if(shadowPlane){
+   puddle.position.set(shadowPlane.position.x,shadowPlane.position.y+.004,shadowPlane.position.z);
+   var pr=shadowPlane.geometry.parameters||{};
+   var pw=pr.width||2.2,ph=pr.height||1.6;
+   puddle.scale.set(pw*.55,ph*.55,1);
+   return;
+  }
+  try{
+   var bb=new THREE.Box3().setFromObject(body);
+   puddle.position.set((bb.min.x+bb.max.x)/2,bb.min.y+.004,(bb.min.z+bb.max.z)/2);
+   var ext=Math.max(bb.max.x-bb.min.x,bb.max.z-bb.min.z);
+   puddle.scale.set(ext*.68,ext*.5,1);
+  }catch(e){puddle.position.set(0,.004,.1);puddle.scale.set(1.15,.85,1);}
+ })();
  scene.add(puddle);
 
- /* ----- rain streaks (unchanged from v1) ----- */
+ /* ----- rain streaks (unchanged from v1/v2) ----- */
  var COUNT=520,pos=new Float32Array(COUNT*6),drops=[];
  for(var i=0;i<COUNT;i++)drops.push({x:Math.random()*4-2,y:Math.random()*4.8,z:Math.random()*4-2,s:2.6+Math.random()*1.6,l:.07+Math.random()*.09});
  var geo=new THREE.BufferGeometry();
@@ -8440,12 +8491,7 @@ requestAnimationFrame(animate);
  var rain=new THREE.LineSegments(geo,rainMat);
  rain.frustumCulled=false;rain.renderOrder=6;rain.visible=false;scene.add(rain);
 
- /* ----- 泼水 mode: capture-phase interception on #stage -----
-    The app's own toolMode values are a closed set (an unknown mode falls
-    into its pull/grab branches), so instead of registering a new tool this
-    block swallows canvas pointer events at the capture phase while 泼水
-    is on; the app's press/pull/orbit handlers never see them. Events that
-    target UI inside #stage pass through untouched. */
+ /* ----- 泼水 mode: capture-phase interception on #stage ----- */
  var badge=document.createElement('div');
  badge.textContent='泼水模式：在丝袜 / 裙子上拖动泼水';
  badge.style.cssText='position:absolute;left:50%;top:70px;transform:translateX(-50%);padding:6px 12px;border-radius:999px;background:rgba(36,58,64,.92);color:#edf0e7;font-size:12.5px;pointer-events:none;z-index:40;display:none;white-space:nowrap';
@@ -8459,6 +8505,7 @@ requestAnimationFrame(animate);
  });
  var ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
  function pourAt(e){
+  DIAG.pourTries++;
   var r=canvasEl.getBoundingClientRect();
   ndc.set(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
   ray.setFromCamera(ndc,camera);
@@ -8468,6 +8515,7 @@ requestAnimationFrame(animate);
    if(!hits[j].uv)continue;
    var isK=skirtMesh&&hits[j].object===skirtMesh,W=isK?wetK:wetS;
    stamp(W,hits[j].uv.x*W.w,(1-hits[j].uv.y)*W.h,isK?48:42,.85);
+   DIAG.pourHits++;
    return;
   }
  }
@@ -8502,7 +8550,7 @@ requestAnimationFrame(animate);
  rainToggle.addEventListener('change',function(){raining=rainToggle.checked;});
 
  /* ----- main loop ----- */
- var last=performance.now(),bleedAcc=0,spotAcc=0,spotWait=.4;
+ var last=performance.now(),bleedAcc=0,spotAcc=0,spotWait=.4,diagAcc=0;
  function tick(now){
   requestAnimationFrame(tick);
   if(document.hidden){last=now;return;}
@@ -8512,8 +8560,6 @@ requestAnimationFrame(animate);
   if(Math.abs(target-wetLevel)<.002)wetLevel=target;
   uWet.value=wetLevel;
   if(raining||wetLevel>.02)uWetFlow.value+=dt;
-  /* Rain seeds small spots that then run down: mostly on the legs, some on
-     the skirt, some at the ankles/feet where droplets gather. */
   if(raining){
    spotAcc+=dt;
    if(spotAcc>spotWait){
@@ -8524,7 +8570,6 @@ requestAnimationFrame(animate);
     else stamp(wetS,Math.random()*512,Math.random()*400,12+Math.random()*22,.5);
    }
   }
-  /* Flow: bleed both canvases toward the feet while anything is wet. */
   avgTimer+=dt;if(avgTimer>.5){avgTimer=0;sampleAvg();}
   if(raining||avgWet>.012||wetLevel>.02||pouring){
    bleedAcc+=dt;
@@ -8534,11 +8579,11 @@ requestAnimationFrame(animate);
   }
   if(wetDirtyS){wetS.tex.needsUpdate=true;wetDirtyS=false;}
   if(wetDirtyK){wetK.tex.needsUpdate=true;wetDirtyK=false;}
-  /* Puddle follows the rain and lingers while the legs stay wet. */
-  var pTarget=raining?.55:Math.min(.4,avgWet*.9);
+  var pTarget=raining?.62:Math.min(.45,avgWet*.9);
   puddle.material.opacity+=(pTarget-puddle.material.opacity)*Math.min(1,dt*1.5);
   puddle.visible=puddle.material.opacity>.012;
-  /* Rain streak animation (v1). */
+  DIAG.uWet=wetLevel;DIAG.canvasMean=avgWet;DIAG.puddle=puddle.material.opacity;
+  diagAcc+=dt;if(diagAcc>.5){diagAcc=0;diagRender();}
   var targetOp=raining?.34:0;
   rainMat.opacity+=(targetOp-rainMat.opacity)*Math.min(1,dt*5);
   rain.visible=rainMat.opacity>.01;
