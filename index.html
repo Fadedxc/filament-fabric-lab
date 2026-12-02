@@ -8817,10 +8817,14 @@ function syncTb(){
   }
   if(panel&&!panel.__skirtBound){
    panel.__skirtBound=true;
-   panel.addEventListener('click',function(ev){
+   var restore=function(ev){
     if(ev.target&&ev.target.closest&&ev.target.closest('#noSkirtSwatch'))return;
     if(!skirtOn)setSkirt(true);
-   },true);
+   };
+   /* 原程序按钮用 onTap: touchend 里 preventDefault, 手机上根本不产生 click,
+      所以恢复触发必须同时监听 touchend (click 留给鼠标)。 */
+   panel.addEventListener('touchend',restore,true);
+   panel.addEventListener('click',restore,true);
   }
   DIAG.mats=patchedCount;
  }
