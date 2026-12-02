@@ -8789,11 +8789,20 @@ function syncTb(){
  ].filter(Boolean);
  var raycastOrig=meshes.map(function(m){return m.raycast;});
  var skirtOn=true;
+ var hideState=null;
+ function fabricSnap(){
+  try{
+   if(typeof fabric!=='undefined'&&fabric)
+    return [fabric.skirt,fabric.cut,fabric.shade].join('/');
+  }catch(e){}
+  return null;
+ }
  var btn=null;
  var DIAG={on:true,hem:1,mats:0,meshes:meshes.length};
  window.__skirtDiag=DIAG;
  function setSkirt(on){
   skirtOn=on;
+  hideState=on?null:fabricSnap();
   patchAll();
   hemU.value=on?1:0;
   meshes.forEach(function(m,i){
@@ -8831,6 +8840,13 @@ function syncTb(){
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);
  else init();
  setTimeout(init,400);setTimeout(init,1200);setTimeout(init,3000);
+ /* 兜底: 不依赖任何点击事件 — 隐藏期间盯住原程序自己的 fabric 状态,
+    款式/裙形/染色任一变化即恢复。事件监听万一被吞, 这条也能救。 */
+ setInterval(function(){
+  if(skirtOn)return;
+  var now=fabricSnap();
+  if(now&&hideState&&now!==hideState)setSkirt(true);
+ },250);
 })();
 </script>
 </body></html>
