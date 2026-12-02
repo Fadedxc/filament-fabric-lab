@@ -8757,4 +8757,31 @@ function syncTb(){
 })();
 
 </script>
+
+<script>
+'use strict';
+/* ----- 无内裤开关 (appended block) -----
+   只切换 modalBriefs 这一个网格的可见性; 丝袜 (legs/footParts 的 cloth) 不动,
+   与原有的「只看皮肤」(setBare) 互相独立。命中检测 (surfaceHit / zoomAnchor)
+   本来就按 visible 过滤, 隐藏后自动跳过该网格, 无需额外防护。 */
+(function(){
+  var bareBox=document.querySelector('#bareSkin');
+  if(!bareBox) return;
+  var anchor=bareBox.closest('label')||bareBox;
+  var label=document.createElement('label');
+  label.className='show-skin';
+  var box=document.createElement('input');
+  box.type='checkbox';
+  box.id='noBrief';
+  label.appendChild(box);
+  label.appendChild(document.createTextNode('无内裤'));
+  anchor.after(label);
+  function setNoBrief(off){
+    if(typeof modalBriefs!=='undefined') modalBriefs.visible=!off;
+    box.checked=!!off;
+  }
+  box.addEventListener('change',function(){ setNoBrief(box.checked); });
+  window.__setNoBrief=setNoBrief;
+})();
+</script>
 </body></html>
