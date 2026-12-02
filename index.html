@@ -4264,9 +4264,11 @@ renderer.setClearColor(0x000000,0);
 renderer.outputColorSpace=THREE.SRGBColorSpace;
 const wardrobe=createTextiles(renderer);
 const fabric={color:0,dye:0,skirt:0,shade:0,cut:0,denier:20,elastic:65};
+let skirtOff=false;
 const dyes=[['原色',null],['墨黑',[24,23,28]],['珍珠白',[239,235,226]],['薄荷绿',[103,222,177]],['芭比粉',[247,58,158]],['勃艮第红',[132,28,58]],['钴蓝',[43,82,215]],['可可棕',[111,71,53]]];
 const cuts=['经典百褶','利落 A 字','花苞裙','不对称斜摆'];
 const inspectionLight={value:0};
+const hemShadow={value:1};
 const skirtUniforms={inspectionLight,skirtStyle:{value:0},cutStyle:{value:0},panelDye:{value:new THREE.Vector3()},panelTint:{value:new THREE.Vector3()},tintReference:{value:0},tartanTile:{value:wardrobe.skirts[1].map},woolTile:{value:wardrobe.brushedWool}};
 const body=new THREE.Group();scene.add(body);
 const torsoHeight=3.92;
@@ -4328,7 +4330,7 @@ void main(){
 }`;
 // A footprint filter fades yarn detail above the pixel sampling frequency.
 const common=`
-uniform float inspectionLight; uniform sampler2D edgeTexture; varying vec3 vLocal; varying vec2 vUv; varying vec3 vPoint; varying vec3 vNormal;
+uniform float inspectionLight; uniform float hemShadow; uniform sampler2D edgeTexture; varying vec3 vLocal; varying vec2 vUv; varying vec3 vPoint; varying vec3 vNormal;
 const float tau=6.2831853;
 float band(float phase){return cos(phase*tau)*exp(-3.2*pow(fwidth(phase),2.));}
 float hash(vec2 p){p=fract(p*vec2(.1031,.11369));p+=dot(p,p.yx+19.19);return fract((p.x+p.y)*p.x);}
@@ -4521,7 +4523,7 @@ void main(){
   SkinLayer hip=pelvicSkin(baseN);
   C=mix(C,lightTorso(illuminateSkin(hip,0.,1.),hip.normal),smoothstep(3.48,3.82,vLocal.y));
  }
- C*=hemLight(vLocal)*seatContact(vLocal,baseN);
+ C*=mix(1.,hemLight(vLocal),hemShadow)*seatContact(vLocal,baseN);
  gl_FragColor=vec4(C,1.);
 }`;
 // Sample one rest-space weave in the visible cloth and in its projected shadow.
@@ -4651,7 +4653,7 @@ void main(){
  float gloss=mix(1.,.48,ivory)*(1.-.26*patterned);
  C+=gloss*((1.-.48*smoothstep(2.77,3.26,vLocal.y)*smoothstep(.18,.80,N.z))*(vec3(.213,.201,.207)*soft+vec3(.154,.147,.148)*silk)*glints+vec3(.10,.26,.29)*rim);
  C+=fray*(vec3(.072,.069,.071)+vec3(.24,.22,.21)*(soft+rim+.40*grazing)*glints);
- C*=hemLight(vLocal)*seatContact(vLocal,N);
+ C*=mix(1.,hemLight(vLocal),hemShadow)*seatContact(vLocal,N);
  gl_FragColor=vec4(C,clamp(density*intact,0.,.98));
 }`;
 function surfaceMaterial(fragmentShader,uniforms,extra={}){
@@ -5135,13 +5137,13 @@ function createLeg(side){
  const U=legColumns,V=legRows;
  const offsets=Array.from({length:U+1},(_,i)=>courseOffset(legAzimuth(i/U,side)));
  const at=(u,v)=>courseHeight(v*torsoHeight,offsets[Math.round(u*U)]);
- const skin=new THREE.Mesh(grid(U,V,(u,v)=>legPoint(u,at(u,v)/torsoHeight,side),side),surfaceMaterial(skinShader,{...skinUniforms(3,side<0 ? .23 : .78,side<0 ? .64 : .17),edgeTexture:{value:edgeTexture},photo:{value:photo},showYarn:{value:1},side:{value:side<0?1:-1}}));
+ const skin=new THREE.Mesh(grid(U,V,(u,v)=>legPoint(u,at(u,v)/torsoHeight,side),side),surfaceMaterial(skinShader,{...skinUniforms(3,side<0 ? .23 : .78,side<0 ? .64 : .17),edgeTexture:{value:edgeTexture},hemShadow,photo:{value:photo},showYarn:{value:1},side:{value:side<0?1:-1}}));
  body.add(skin);
  const mask=document.createElement('canvas');mask.width=1024;mask.height=1536;
  const pen=mask.getContext('2d',{willReadFrequently:true});pen.fillStyle='white';pen.fillRect(0,0,mask.width,mask.height);
  const texture=new THREE.CanvasTexture(mask);texture.wrapS=THREE.RepeatWrapping;texture.anisotropy=Math.min(renderer.capabilities.getMaxAnisotropy(),4);
  const uniforms={edgeTexture:{value:edgeTexture},integrity:{value:texture},ivory:{value:0},silkPhase:silkLightPhase,patterned:{value:0},
-  construction:{value:0},customDye:{value:0},yarnDye:{value:new THREE.Vector3()},yarnTile:{value:wardrobe.stockings[2].map},yarnRepeat:{value:new THREE.Vector2(1,1)},denier:{value:fabric.denier}};
+  construction:{value:0},customDye:{value:0},yarnDye:{value:new THREE.Vector3()},hemShadow,yarnTile:{value:wardrobe.stockings[2].map},yarnRepeat:{value:new THREE.Vector2(1,1)},denier:{value:fabric.denier}};
  const mat=surfaceMaterial(stockingShader,uniforms,{transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:false});
  const geometry=tightsGeometry(U,V,side);
  const restWale=new Float32Array(geometry.attributes.position.count*3);
@@ -5593,8 +5595,8 @@ const modalBriefs=(()=>{
   float enclosure=bell(vLocal.x,0.,.16)*(1.-smoothstep(3.12,3.46,vLocal.y));
   color*=1.-.25*enclosure*(.33+.67*smoothstep(-.2,.87,-N.y));
   color*=1.-.30*seatCavity(vLocal);
-  gl_FragColor=vec4(color*hemLight(vLocal),1.);
- }`,{edgeTexture:{value:edgeTexture}},{side:THREE.DoubleSide,transparent:false,depthWrite:true}));
+  gl_FragColor=vec4(color*mix(1.,hemLight(vLocal),hemShadow),1.);
+ }`,{edgeTexture:{value:edgeTexture},hemShadow},{side:THREE.DoubleSide,transparent:false,depthWrite:true}));
 })();
 body.add(modalBriefs);
 
@@ -6997,11 +6999,12 @@ function syncFabric(){
  if(outfit.rgb)skirtUniforms.panelDye.value.fromArray(outfit.rgb).multiplyScalar(1/255);
  const tint=dyes[fabric.shade][1];skirtUniforms.tintReference.value=tint?(.24*base[0]+.63*base[1]+.13*base[2])/255:0;
  if(tint)skirtUniforms.panelTint.value.fromArray(tint).multiplyScalar(1/255);
- skirtPile.visible=![4,7].includes(fabric.skirt);
+ skirtPile.visible=!skirtOff&&![4,7].includes(fabric.skirt);
  if(wardrobe.skirts[fabric.skirt].map)skirtUniforms.tartanTile.value=wardrobe.skirts[fabric.skirt].map;
  for(const key of ['color','skirt','dye','cut','shade']){
   document.querySelectorAll('[data-'+key+']').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset[key]===fabric[key])));
  }
+ if(skirtOff)document.querySelectorAll('#skirtSwatches [data-skirt]').forEach(b=>b.setAttribute('aria-pressed','false'));
  for(const [el,out,unit] of [[$('#denier'),$('#denValue'),' D'],[$('#elastic'),$('#elasticValue'),'%']]){
   out.textContent=el.value+unit;el.style.setProperty('--fill',((+el.value-el.min)/(el.max-el.min)*100)+'%');
  }
@@ -7111,6 +7114,7 @@ function tearPiece(owner,uv,delta,woven){
 function refreshDamage(owner){owner.texture.needsUpdate=true;if(legs.includes(owner))updateTearRelief(owner);}
 function clearDamage(owner){owner.pen.fillStyle='white';owner.pen.fillRect(0,0,owner.mask.width,owner.mask.height);owner.holes=[];refreshDamage(owner);}
 function selectStyle(key,index){
+ if((key==='skirt'||key==='cut')&&skirtOff)setSkirtOff(false);
  const was=fabric[key];if(was===index){if(key==='color'&&bareSkin)setBare(false);return;}
  release();parkPatch();clearTouch();const garment=key==='skirt'||key==='cut';
  const affected=garment?[skirtDamage]:[...legs,...footParts];
@@ -7163,6 +7167,20 @@ choiceButtons($('#shadeChoices'),dyes,'shade',i=>{
 });
 buildSwatches($('#stockingSwatches'),wardrobe.stockings,'color');
 buildSwatches($('#skirtSwatches'),wardrobe.skirts,'skirt');
+const skirtOffButton=document.createElement('button');skirtOffButton.type='button';skirtOffButton.className='swatch';skirtOffButton.id='skirtOffButton';
+skirtOffButton.innerHTML='<canvas aria-hidden="true"></canvas><span>无裙</span><i aria-hidden="true"><svg><use href="#checkIcon"/></svg></i>';
+{const c=skirtOffButton.querySelector('canvas');c.width=360;c.height=140;const x=c.getContext('2d');x.fillStyle='#26252b';x.fillRect(0,0,360,140);x.strokeStyle='#cfc8b8';x.lineWidth=10;x.beginPath();x.moveTo(72,104);x.lineTo(288,36);x.stroke();}
+skirtOffButton.setAttribute('aria-pressed','false');
+onTap(skirtOffButton,()=>setSkirtOff(true));
+$('#skirtSwatches').append(skirtOffButton);
+function setSkirtOff(off){
+ skirtOff=off;hemShadow.value=off?0:1;
+ skirt.visible=!off;hemFacing.visible=!off;waistband.visible=!off;
+ skirtPile.visible=!off&&![4,7].includes(fabric.skirt);
+ skirtOffButton.setAttribute('aria-pressed',String(off));
+ if(off){document.querySelectorAll('#skirtSwatches [data-skirt]').forEach(b=>b.setAttribute('aria-pressed','false'));$('#skirtBehavior').textContent='无裙 · 短裙已隐藏，裙摆阴影已关闭';}
+ else syncFabric();
+}
 for(const key of ['denier','elastic'])$('#'+key).addEventListener('input',e=>{fabric[key]=+e.target.value;syncFabric();});
 syncFabric();
 function toast(msg){clearTimeout(toastTimer);const box=$('#toast');box.textContent=msg;box.classList.add('show');toastTimer=setTimeout(()=>box.classList.remove('show'),1300);}
