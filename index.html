@@ -8798,7 +8798,7 @@ function syncTb(){
    已知简化: 手为连指渐细扁片 (无分指); 新网格不注册进
    tissueMeshes/outerMeshes, 戳/撕/雨不作用于上半身。 */
 (function(){
-  if(typeof THREE==='undefined'||typeof grid==='undefined'||typeof pelvicSkin!=='function')return;
+  if(typeof THREE==='undefined'||typeof grid==='undefined'||typeof surfaceMaterial==='undefined'||typeof curveSlopes==='undefined'||typeof sampleCurve==='undefined'||typeof gauss==='undefined'||typeof body==='undefined'||typeof skinUniforms==='undefined')return;
   var ubBase=4.395,ubTop=6.165;
   var ubSections=[
     [4.395,.515,.385,-.290],[4.470,.520,.383,-.289],[4.550,.545,.378,-.288],
