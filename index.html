@@ -8739,4 +8739,94 @@ function syncTb(){
 })();
 
 </script>
+
+<script>
+/* ===== 无裙开关 (appended block, dev branch) =====
+   短裙面板加「无裙」选项: 隐藏裙子四网格 (skirt/skirtPile/hemFacing/waistband),
+   并把写死在皮肤/丝袜/内裤着色器里的裙摆阴影 hemLight 用共享 uniform
+   uHemShadow 关掉 (1=原样, 0=无阴影)。点任何裙子款式/裙形/染色即恢复。
+   改法依据: hidden_files/skirt-toggle-recipe.md (2026-12-03 实测验证)。 */
+(function(){
+ 'use strict';
+ var hemU={value:1};
+ var patched=new WeakSet(),patchedCount=0;
+ var RET='return mix(legacy,min(1.,opening),smoothstep(2.64,2.99,p.y));';
+ function patchMat(m){
+  if(!m||patched.has(m))return;
+  if(typeof m.fragmentShader!=='string')return;
+  if(m.fragmentShader.indexOf('float hemLight(vec3 p){')<0)return;
+  if(m.fragmentShader.indexOf('uHemShadow')>=0){patched.add(m);return;}
+  if(m.fragmentShader.indexOf(RET)<0)return;
+  var fs=m.fragmentShader;
+  fs=fs.replace('float hemLight(vec3 p){','uniform float uHemShadow;\nfloat hemLight(vec3 p){');
+  fs=fs.replace(RET,'return mix(1.,mix(legacy,min(1.,opening),smoothstep(2.64,2.99,p.y)),uHemShadow);');
+  m.fragmentShader=fs;
+  m.uniforms=m.uniforms||{};
+  m.uniforms.uHemShadow=hemU;
+  m.needsUpdate=true;
+  patched.add(m);patchedCount++;
+ }
+ function patchAll(){
+  try{
+   var root=null;
+   try{root=scene;}catch(e){}
+   if(!root){try{root=body;}catch(e){}}
+   if(!root||!root.traverse)return;
+   root.traverse(function(o){
+    if(!o||!o.material)return;
+    if(Array.isArray(o.material))o.material.forEach(patchMat);else patchMat(o.material);
+   });
+  }catch(e){}
+ }
+ function getMesh(g){
+  try{return g();}catch(e){return null;}
+ }
+ var meshes=[
+  getMesh(function(){return skirt;}),
+  getMesh(function(){return skirtPile;}),
+  getMesh(function(){return hemFacing;}),
+  getMesh(function(){return waistband;})
+ ].filter(Boolean);
+ var raycastOrig=meshes.map(function(m){return m.raycast;});
+ var skirtOn=true;
+ var btn=null;
+ var DIAG={on:true,hem:1,mats:0,meshes:meshes.length};
+ window.__skirtDiag=DIAG;
+ function setSkirt(on){
+  skirtOn=on;
+  patchAll();
+  hemU.value=on?1:0;
+  meshes.forEach(function(m,i){
+   m.visible=on;
+   m.raycast=on?raycastOrig[i]:function(){};
+  });
+  if(btn)btn.setAttribute('aria-pressed',on?'false':'true');
+  DIAG.on=on;DIAG.hem=hemU.value;DIAG.mats=patchedCount;
+ }
+ function init(){
+  patchAll();
+  var sw=document.getElementById('skirtSwatches');
+  var panel=document.getElementById('skirtPanel');
+  if(sw&&!document.getElementById('noSkirtSwatch')){
+   btn=document.createElement('button');
+   btn.type='button';btn.id='noSkirtSwatch';btn.className='swatch';
+   btn.setAttribute('aria-pressed','false');
+   btn.innerHTML='<canvas width="64" height="32" aria-hidden="true"></canvas><span>无裙</span>';
+   btn.addEventListener('click',function(ev){ev.stopPropagation();setSkirt(false);});
+   sw.appendChild(btn);
+  }
+  if(panel&&!panel.__skirtBound){
+   panel.__skirtBound=true;
+   panel.addEventListener('click',function(ev){
+    if(ev.target&&ev.target.closest&&ev.target.closest('#noSkirtSwatch'))return;
+    if(!skirtOn)setSkirt(true);
+   },true);
+  }
+  DIAG.mats=patchedCount;
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);
+ else init();
+ setTimeout(init,400);setTimeout(init,1200);setTimeout(init,3000);
+})();
+</script>
 </body></html>
