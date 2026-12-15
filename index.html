@@ -1,3 +1,5 @@
 <!doctype html><meta charset="utf-8"><title>Filament Fabric Lab</title><body>Loading…<script>
-(async()=>{const V='20261215d';const parts=['part1.html','part2.html','part3.html'];let html='';for(const p of parts){const r=await fetch(p+'?v='+V,{cache:'no-cache'});if(!r.ok)throw new Error(p+' '+r.status);html+=await r.text();}document.open();document.write(html);document.close();})().catch(e=>document.body.textContent='Load failed: '+e.message);
+(async()=>{const V='20261215e';const parts=['part1.html','part2.html','part3.html'];let done=0;
+async function load(p){let err;for(let i=0;i<4;i++){try{const url=i<2?p+'?v='+V:p;const r=await fetch(url,{cache:i?'reload':'no-cache'});if(!r.ok)throw new Error(p+' '+r.status);const t=await r.text();document.body.textContent='Loading… '+(++done)+'/3';return t;}catch(e){err=e;await new Promise(s=>setTimeout(s,800*(i+1)));}}throw err;}
+const html=(await Promise.all(parts.map(load))).join('');document.open();document.write(html);document.close();})().catch(e=>document.body.textContent='Load failed: '+e.message+' (check network, then refresh)');
 </script>
